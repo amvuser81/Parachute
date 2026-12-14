@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Parachute overlay</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+      body { font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; }
+      #root { position: fixed; inset: 0; }
+      .ov-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+      .ov-label {
+        position: absolute; transform: translate(-50%, -100%);
+        padding: 7px 12px; border-radius: 10px;
+        font-size: 14px; font-weight: 600; line-height: 1.35;
+        box-shadow: 0 10px 30px rgba(8, 12, 22, .35);
+        white-space: pre-wrap; max-width: 360px; pointer-events: none;
+        border: 1px solid rgba(255, 255, 255, .22);
+      }
+      .ov-card {
+        position: absolute; padding: 16px 18px; border-radius: 16px;
+        font-size: 14px; line-height: 1.5; white-space: pre-wrap;
+        box-shadow: 0 22px 60px rgba(8, 12, 22, .4);
+        border: 1px solid rgba(255, 255, 255, .22); pointer-events: none;
+        max-width: 380px;
+      }
+      .ov-prompt {
+        position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: center;
+        background: rgba(10, 16, 30, .28); cursor: crosshair;
+      }
+      .ov-prompt > div {
+        margin-top: 42px; padding: 12px 20px; border-radius: 999px;
+        background: rgba(12, 18, 30, .88); color: #fff; font-size: 15px; font-weight: 600;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, .35);
+        display: flex; align-items: center; gap: 10px;
+      }
+      .ov-dot { width: 10px; height: 10px; border-radius: 50%; background: #6f9dff; box-shadow: 0 0 0 5px rgba(111, 157, 255, .25); }
+      .ov-cross { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/overlay.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,36 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+function subscribe(channel, cb) {
+  const listener = (_event, data) => cb(data);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('parachute', {
+  desktop: true,
+  platform: process.platform,
+  version: process.env.PA_VERSION || '1.0.0',
+  selftest: process.env.PA_SELFTEST === '1',
+
+  // Real input / OS actions
+  input: (cmd) => ipcRenderer.invoke('native:input', cmd),
+  screenInfo: () => ipcRenderer.invoke('native:screen'),
+  openExternal: (url) => ipcRenderer.invoke('shell:open', url),
+
+  // Overlay window
+  overlayShow: () => ipcRenderer.invoke('overlay:show'),
+  overlayHide: () => ipcRenderer.invoke('overlay:hide'),
+  overlayDraw: (items) => ipcRenderer.send('overlay:draw', items),
+  overlayClear: () => ipcRenderer.send('overlay:clear'),
+  overlayPick: () => ipcRenderer.invoke('overlay:pick'),
+  onOverlay: (cb) => subscribe('overlay:render', cb),
+  onPickMode: (cb) => subscribe('overlay:pickmode', cb),
+  sendPicked: (payload) => ipcRenderer.send('overlay:picked', payload),
+
+  // Voice (Windows speech recognition)
+  speechStart: () => ipcRenderer.invoke('speech:start'),
+  speechStop: () => ipcRenderer.invoke('speech:stop'),
+  onSpeech: (cb) => subscribe('speech:event', cb),
+
+  appInfo: () => ipcRenderer.invoke('app:info'),
+});
