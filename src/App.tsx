@@ -90,6 +90,28 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* ---------------- live mode check (only with PA_LIVE_TEST=1) ---------------- */
+
+  useEffect(() => {
+    const b = bridge;
+    if (!b?.livetest) return;
+    const t = window.setTimeout(async () => {
+      setMode('live');
+      await sleep(4500);
+      const v = videoRef.current;
+      console.log(`[livetest] video=${v?.videoWidth ?? 0}x${v?.videoHeight ?? 0} stream=${v?.srcObject ? 'yes' : 'no'} feed=${feedOn ? 'on' : 'off'}`);
+      const shown = await b.overlayShow();
+      b.overlayDraw([{ id: 'lt', shape: 'label', x: 420, y: 300, text: 'Parachute overlay test' }]);
+      await sleep(1400);
+      b.overlayClear();
+      b.overlayHide();
+      console.log(`[livetest] overlay show=${shown.ok ? 'yes' : 'no'}`);
+      console.log('LIVETEST_DONE');
+    }, 1500);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   /* ---------------- session timer ---------------- */
 
   useEffect(() => {

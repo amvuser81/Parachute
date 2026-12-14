@@ -349,7 +349,7 @@ function createWindow() {
   if (SMOKE) {
     mainWindow.webContents.on('console-message', (_e, _level, message) => {
       console.log('[renderer]', message);
-      if (typeof message === 'string' && message.indexOf('SELFTEST_DONE') >= 0) {
+      if (typeof message === 'string' && (message.indexOf('SELFTEST_DONE') >= 0 || message.indexOf('LIVETEST_DONE') >= 0)) {
         setTimeout(() => app.quit(), 300);
       }
     });
@@ -358,7 +358,23 @@ function createWindow() {
   if (isDev) mainWindow.loadURL(DEV_URL);
   else mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 
-  if (SMOKE && process.env.PA_SELFTEST !== '1') {
+  // Dev helper: save a PNG of the window and quit (PA_SHOT=<path>).
+  if (process.env.PA_SHOT) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        try {
+          const img = await mainWindow.webContents.capturePage();
+          fs.writeFileSync(process.env.PA_SHOT, img.toPNG());
+          console.log('SHOT_WRITTEN ' + process.env.PA_SHOT);
+        } catch (err) {
+          console.error('SHOT_FAILED', err.message);
+        }
+        app.quit();
+      }, 3200);
+    });
+  }
+
+  if (SMOKE && process.env.PA_SELFTEST !== '1' && process.env.PA_LIVE_TEST !== '1') {
     mainWindow.webContents.once('did-finish-load', () => {
       setTimeout(() => {
         console.log('PARACHUTE_SMOKE_OK');

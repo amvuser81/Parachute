@@ -18,7 +18,7 @@ const t0 = Date.now();
 export const seedState: DesktopState = {
   windows: [
     { id: 'w-files', app: 'files', x: 56, y: 64, w: 632, h: 448, z: 2, min: false, max: false },
-    { id: 'w-notes', app: 'notes', x: 700, y: 96, w: 372, h: 420, z: 3, min: false, max: false },
+    { id: 'w-notes', app: 'notes', x: 660, y: 96, w: 372, h: 420, z: 3, min: false, max: false },
   ],
   topZ: 3,
   notes: {

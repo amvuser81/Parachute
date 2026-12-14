@@ -13,8 +13,7 @@
     "start": "electron .",
     "typecheck": "tsc --noEmit",
     "dist": "npm run build && electron-builder --win nsis --x64",
-    "dist:dir": "npm run build && electron-builder --win dir --x64",
-    "selftest": "cross-env PA_SELFTEST=1 electron . --smoke"
+    "dist:dir": "npm run build && electron-builder --win dir --x64"
   },
   "dependencies": {
     "react": "^18.3.1",

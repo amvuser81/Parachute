@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('parachute', {
   platform: process.platform,
   version: process.env.PA_VERSION || '1.0.0',
   selftest: process.env.PA_SELFTEST === '1',
+  livetest: process.env.PA_LIVE_TEST === '1',
 
   // Real input / OS actions
   input: (cmd) => ipcRenderer.invoke('native:input', cmd),

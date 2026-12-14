@@ -43,6 +43,7 @@ export interface ParachuteBridge {
   platform: string;
   version: string;
   selftest?: boolean;
+  livetest?: boolean;
   input: (cmd: Record<string, unknown>) => Promise<NativeResult>;
   screenInfo: () => Promise<ScreenInfo>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
