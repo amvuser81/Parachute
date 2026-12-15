@@ -9,7 +9,7 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.2',
+  version: process.env.PA_VERSION || '0.0.3',
   selftest: process.env.PA_SELFTEST === '1',
   livetest: process.env.PA_LIVE_TEST === '1',
 
@@ -34,4 +34,6 @@ contextBridge.exposeInMainWorld('parachute', {
   onSpeech: (cb) => subscribe('speech:event', cb),
 
   appInfo: () => ipcRenderer.invoke('app:info'),
+  setFeedActive: (on) => ipcRenderer.invoke('feed:active', on),
+  feedRegion: () => ipcRenderer.invoke('feed:region'),
 });

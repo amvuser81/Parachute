@@ -59,6 +59,11 @@ export interface ParachuteBridge {
   speechStop: () => Promise<{ ok: boolean }>;
   onSpeech: (cb: (ev: SpeechEvent) => void) => void;
   appInfo: () => Promise<{ version: string; platform: string; electron: string; packaged: boolean }>;
+  setFeedActive: (on: boolean) => Promise<{ ok: boolean }>;
+  feedRegion: () => Promise<{
+    screen: { x: number; y: number; width: number; height: number };
+    window: { x: number; y: number; width: number; height: number };
+  } | null>;
 }
 
 declare global {

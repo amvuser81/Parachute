@@ -310,6 +310,45 @@ ipcMain.handle('app:info', () => ({
   packaged: app.isPackaged,
 }));
 
+// Keep the Parachute window out of its own screen feed (and out of screenshots)
+// while the live feed runs, so the feed never shows itself. If the window covers
+// most of the screen, dock it to the right side first so the feed has room.
+let preLiveBounds = null;
+
+ipcMain.handle('feed:active', (_event, active) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  if (active) {
+    mainWindow.setContentProtection(true);
+    const b = mainWindow.getBounds();
+    const display = screen.getDisplayMatching(b);
+    const wa = display.workArea;
+    const covers = mainWindow.isMaximized() || (b.width * b.height) / (wa.width * wa.height) > 0.4;
+    if (covers) {
+      preLiveBounds = { bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() };
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      const width = Math.min(wa.width, Math.max(1060, Math.round(wa.width * 0.45)));
+      mainWindow.setBounds({ x: wa.x + wa.width - width, y: wa.y, width, height: wa.height });
+    }
+  } else {
+    mainWindow.setContentProtection(false);
+    if (preLiveBounds) {
+      mainWindow.setBounds(preLiveBounds.bounds);
+      if (preLiveBounds.maximized) mainWindow.maximize();
+      preLiveBounds = null;
+    }
+  }
+  return { ok: true };
+});
+
+// Screen and window bounds, so the feed can show only the part of the screen
+// that the Parachute window does not cover.
+ipcMain.handle('feed:region', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const b = mainWindow.getBounds();
+  const display = screen.getDisplayMatching(b);
+  return { screen: display.bounds, window: b };
+});
+
 /* ---------------- Main window ---------------- */
 
 function createWindow() {
@@ -360,6 +399,7 @@ function createWindow() {
 
   // Dev helper: save a PNG of the window and quit (PA_SHOT=<path>).
   if (process.env.PA_SHOT) {
+    const shotDelay = Number(process.env.PA_SHOT_DELAY || 3200);
     mainWindow.webContents.once('did-finish-load', () => {
       setTimeout(async () => {
         try {
@@ -370,7 +410,7 @@ function createWindow() {
           console.error('SHOT_FAILED', err.message);
         }
         app.quit();
-      }, 3200);
+      }, shotDelay);
     });
   }
 

@@ -13,6 +13,29 @@ const DOCK: AppId[] = ['files', 'notes', 'mail', 'photos', 'browser', 'messages'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
+type FeedRegion = {
+  screen: { x: number; y: number; width: number; height: number };
+  window: { x: number; y: number; width: number; height: number };
+};
+
+// Pick the largest part of the screen that the Parachute window does not cover.
+function computeCrop(r: FeedRegion): { x: number; y: number; w: number; h: number } | null {
+  const sw = r.screen.width;
+  const sh = r.screen.height;
+  const wx = Math.max(0, r.window.x - r.screen.x);
+  const wy = Math.max(0, r.window.y - r.screen.y);
+  const ww = Math.min(sw, r.window.width);
+  const wh = Math.min(sh, r.window.height);
+  const options = [
+    { x: 0, y: 0, w: wx / sw, h: 1 },
+    { x: (wx + ww) / sw, y: 0, w: Math.max(0, 1 - (wx + ww) / sw), h: 1 },
+    { x: 0, y: 0, w: 1, h: wy / sh },
+    { x: 0, y: (wy + wh) / sh, w: 1, h: Math.max(0, 1 - (wy + wh) / sh) },
+  ];
+  const best = options.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a));
+  return best.w * best.h > 0.15 ? best : null;
+}
+
 export default function App() {
   const { state, set, openApp } = useDesktop();
 
@@ -35,10 +58,12 @@ export default function App() {
   const [lastPick, setLastPick] = useState<{ x: number; y: number } | null>(null);
   const [feedOn, setFeedOn] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
+  const [feedCrop, setFeedCrop] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [speechNote, setSpeechNote] = useState<string | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runRef = useRef(0);
   const busyRef = useRef(false);
   const teachRef = useRef(false);
@@ -249,10 +274,18 @@ export default function App() {
           videoRef.current.play().catch(() => {});
         }
         setFeedOn(true);
+        bridge
+          ?.setFeedActive(true)
+          .then(() => bridge?.feedRegion())
+          .then((r) => {
+            if (!cancelled && r) setFeedCrop(computeCrop(r));
+          })
+          .catch(() => {});
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         setFeedOn(false);
+        bridge?.setFeedActive(false).catch(() => {});
         setFeedError(
           `The screen feed did not start: ${err instanceof Error ? err.message : 'unknown error'}. Switch to Studio and back to try again.`,
         );
@@ -260,9 +293,43 @@ export default function App() {
     return () => {
       cancelled = true;
       setFeedOn(false);
+      setFeedCrop(null);
+      bridge?.setFeedActive(false).catch(() => {});
       stream?.getTracks().forEach((t) => t.stop());
     };
   }, [mode]);
+
+  // Draw the part of the screen the Parachute window does not cover.
+  useEffect(() => {
+    if (!feedCrop || !feedOn) return;
+    let raf = 0;
+    const draw = () => {
+      const v = videoRef.current;
+      const c = canvasRef.current;
+      if (v && c && v.videoWidth > 0) {
+        const dpr = window.devicePixelRatio || 1;
+        const box = c.getBoundingClientRect();
+        const cw = Math.max(1, Math.round(box.width * dpr));
+        const ch = Math.max(1, Math.round(box.height * dpr));
+        if (c.width !== cw || c.height !== ch) {
+          c.width = cw;
+          c.height = ch;
+        }
+        const sx = feedCrop.x * v.videoWidth;
+        const sy = feedCrop.y * v.videoHeight;
+        const sw = feedCrop.w * v.videoWidth;
+        const sh = feedCrop.h * v.videoHeight;
+        const scale = Math.max(cw / sw, ch / sh);
+        const dw = sw * scale;
+        const dh = sh * scale;
+        const ctx = c.getContext('2d');
+        if (ctx) ctx.drawImage(v, sx, sy, sw, sh, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [feedCrop, feedOn]);
 
   function switchMode(next: Mode) {
     if (next === mode) return;
@@ -773,6 +840,7 @@ export default function App() {
         ) : (
           <div className="pa-live-stage">
             <video ref={videoRef} className="pa-live-video" muted autoPlay playsInline />
+            {feedCrop ? <canvas ref={canvasRef} className="pa-live-canvas" /> : null}
             <div className="pa-filmframe" />
 
             {!bridge ? (
