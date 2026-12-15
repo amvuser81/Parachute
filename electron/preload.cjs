@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('parachute', {
   readerStatus: () => ipcRenderer.invoke('reader:status'),
   readerLoad: () => ipcRenderer.invoke('reader:load'),
   readerRead: (options) => ipcRenderer.invoke('reader:read', options),
+  readerVerify: (rect) => ipcRenderer.invoke('reader:verify', rect),
   onReader: (cb) => subscribe('reader:event', cb),
 
   // Teach Parachute new tasks with Freebuff

@@ -89,13 +89,13 @@ Use **only** these exact `op` names in a directly written file. Aliases such as 
 | `launch` | `target` | — | Built-in app name (for example `notepad`, `calculator`, `chrome`, `excel`, `explorer`, `settings`), built-in folder (`downloads`, `documents`, `desktop`, `pictures`, `music`, `videos`, `home`, `recycle bin`), built-in site name (`youtube`, `google`, `gmail`, `github`, `wikipedia`, and other Parachute sites), an allowed Windows protocol link such as `ms-settings:`, or an `http(s)://` URL. Local paths such as `C:\...`, `.exe` paths, scripts and other programs are rejected. |
 | `focus` | `target` | — | Window title or app name, 300 characters max. |
 | `openUrl` | `url` | — | Must start with `http://` or `https://`, 500 characters max. |
-| `clickText` | `text` | `button`: `"left"` or `"right"`; `double`: `true` or `false` | Text label to find with Windows OCR and click. `text` is 1 to 120 characters. |
+| `clickText` | `text` | `button`: `"left"` or `"right"`; `double`: `true` or `false` | Text label to find with Windows OCR, confirm with a second OCR pass, and click. `text` is 1 to 120 characters. |
 | `clickPoint` | `x`, `y` | `button`; `double` | Exact screen pixels, whole numbers from 0 to 20000. Use only when no text label exists. |
 | `type` | `text` | — | Non-empty text, 4000 characters max. Parachute pastes it through the clipboard. |
 | `keys` | `keys` | — | Printable SendKeys syntax, 200 characters max. Examples: `^s`, `{ENTER}`, `%{F4}`, `^v`. |
 | `scroll` | `delta`, `amount` | `horizontal`: `true` or `false` | `delta` must be `-120` (down/left) or `120` (up/right); `amount` is a whole number from 1 to 50. |
 | `wait` | `ms` | — | Whole milliseconds from 0 to 60000. |
-| `verifyText` | `text` | — | Text to check with OCR after the previous action. 1 to 120 characters. If the text is missing or confidence is below 80%, the task stops and offers teach mode. |
+| `verifyText` | `text` | — | Text to check with OCR after the previous action. 1 to 120 characters. A second OCR pass must confirm the text. If the text is missing, confidence is below 80%, or the two readings disagree, the task stops and offers teach mode. |
 | `say` | `text` | — | Non-empty reply shown in the Parachute popup, 300 characters max. |
 
 Do not add unknown operations, scripts, shell commands, installers, download code, or any executable content. The skill file is data only. Skills can open only the built-in items above and web/protocol links; they cannot launch arbitrary local files.

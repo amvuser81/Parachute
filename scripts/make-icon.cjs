@@ -8,13 +8,13 @@ const svg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#4f8bff"/>
-      <stop offset="0.55" stop-color="#2f6bff"/>
-      <stop offset="1" stop-color="#6a3cff"/>
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="0.55" stop-color="#14b8a6"/>
+      <stop offset="1" stop-color="#0f766e"/>
     </linearGradient>
     <linearGradient id="canopy" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#dbe6ff"/>
+      <stop offset="1" stop-color="#ccfbf1"/>
     </linearGradient>
   </defs>
   <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>

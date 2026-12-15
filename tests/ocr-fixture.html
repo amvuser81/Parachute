@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Parachute OCR test fixture</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #050b14;
+        font-family: "Segoe UI", Arial, sans-serif;
+        user-select: none;
+        cursor: default;
+      }
+      .row {
+        height: 105px;
+        display: flex;
+        align-items: center;
+        padding-left: 34px;
+        overflow: hidden;
+        white-space: nowrap;
+      }
+      .long {
+        background: #0b1220;
+        color: #f8fafc;
+        font-size: 21px;
+        font-weight: 600;
+      }
+      .dark {
+        background: #0a1018;
+        color: #ffffff;
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: 0.4px;
+      }
+      .light {
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: 0.4px;
+      }
+      .near {
+        background: #111827;
+        color: #f8fafc;
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: 0.4px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="row long"><span id="long">Approve the quarterly regional billing statement and continue to the next review screen safely</span></div>
+    <div class="row dark"><span id="dark">Dark Confirm 4821</span></div>
+    <div class="row light"><span id="light">Light Confirm 7741</span></div>
+    <div class="row near"><span id="near">Confirm Billing 4821</span></div>
+    <script>
+      (() => {
+        const spans = {
+          long: document.getElementById('long'),
+          dark: document.getElementById('dark'),
+          light: document.getElementById('light'),
+          near: document.getElementById('near'),
+        };
+        const originals = {};
+        for (const [id, el] of Object.entries(spans)) originals[id] = el.textContent;
+        const state = { armed: null };
+
+        function paint() {
+          return new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => resolve(true), 100)));
+          });
+        }
+
+        window.__fixture = {
+          originals,
+          armSwap(id, text) {
+            if (!spans[id]) return { ok: false, error: 'unknown target' };
+            if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty text' };
+            spans[id].textContent = originals[id];
+            state.armed = { id, text };
+            return { ok: true, id, text, original: originals[id] };
+          },
+          reset() {
+            state.armed = null;
+            for (const [id, el] of Object.entries(spans)) el.textContent = originals[id];
+            return true;
+          },
+          async afterRead() {
+            if (!state.armed) return false;
+            const job = state.armed;
+            state.armed = null;
+            const el = spans[job.id];
+            if (!el) return false;
+            el.textContent = job.text;
+            await paint();
+            return true;
+          },
+          info() {
+            const out = { devicePixelRatio: window.devicePixelRatio, width: window.innerWidth, height: window.innerHeight, targets: {} };
+            for (const [id, el] of Object.entries(spans)) {
+              const r = el.getBoundingClientRect();
+              out.targets[id] = {
+                text: el.textContent,
+                x: r.x,
+                y: r.y,
+                w: r.width,
+                h: r.height,
+                scrollW: el.scrollWidth,
+                clientW: el.clientWidth,
+              };
+            }
+            return out;
+          },
+        };
+      })();
+    </script>
+  </body>
+</html>

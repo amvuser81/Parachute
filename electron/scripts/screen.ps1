@@ -80,6 +80,22 @@ function Emit($obj) {
   [Console]::Out.Flush()
 }
 
+function Invoke-OcrBytes([byte[]]$bytes) {
+  $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+  $writer = New-Object Windows.Storage.Streams.DataWriter($ras.GetOutputStreamAt(0))
+  $writer.WriteBytes($bytes)
+  $null = Await ($writer.StoreAsync()) ([uint32])
+  $null = Await ($writer.FlushAsync()) ([bool])
+  $writer.DetachStream() | Out-Null
+  $ras.Seek(0)
+  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $soft = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $res = Await ($engine.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])
+  $soft.Dispose()
+  $ras.Dispose()
+  return $res
+}
+
 $engine = $null
 try { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() } catch { $engine = $null }
 if ($null -eq $engine) {
@@ -168,19 +184,9 @@ function Read-Screen([int]$exL, [int]$exT, [int]$exW, [int]$exH, [bool]$withWord
     $ms.Dispose()
     $capMs += [int]($sw.ElapsedMilliseconds - $t0)
 
-    $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-    $writer = New-Object Windows.Storage.Streams.DataWriter($ras.GetOutputStreamAt(0))
-    $writer.WriteBytes($bytes)
-    $null = Await ($writer.StoreAsync()) ([uint32])
-    $null = Await ($writer.FlushAsync()) ([bool])
-    $writer.DetachStream() | Out-Null
-    $ras.Seek(0)
-    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $soft = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
     $o0 = $sw.ElapsedMilliseconds
-    $res = Await ($engine.RecognizeAsync($soft)) ([Windows.Media.Ocr.OcrResult])
+    $res = Invoke-OcrBytes $bytes
     $ocrMs += [int]($sw.ElapsedMilliseconds - $o0)
-    $soft.Dispose(); $ras.Dispose()
 
     $offX = $rx; $offY = $ry
     foreach ($ln in $res.Lines) {
@@ -220,6 +226,148 @@ function Read-Screen([int]$exL, [int]$exT, [int]$exW, [int]$exH, [bool]$withWord
   }
 }
 
+$maxImageDim = 2600
+try {
+  $engineMax = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+  if ($engineMax -gt 0) { $maxImageDim = [int]$engineMax }
+} catch { }
+
+# Secondary OCR check: capture the target area again, upscale it, flatten it to
+# high-contrast grayscale, flip dark themes to dark-on-light, and run OCR a
+# second time. The app compares both readings before it clicks or verifies text.
+function Verify-Region([int]$vx, [int]$vy, [int]$vw, [int]$vh, [int]$exL, [int]$exT, [int]$exW, [int]$exH) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $W = $bounds.Width; $H = $bounds.Height
+  $padX = 10; $padY = 8
+  $x0 = [Math]::Max(0, $vx - $padX); $y0 = [Math]::Max(0, $vy - $padY)
+  $x1 = [Math]::Min($W, $vx + $vw + $padX); $y1 = [Math]::Min($H, $vy + $vh + $padY)
+  if (($x1 - $x0) -lt 4 -or ($y1 - $y0) -lt 4) {
+    return @{ ok = $false; error = 'The OCR check region is empty.' }
+  }
+  # Keep the whole target in the crop. The screen bounds already limit its size,
+  # and the scale below fits the result to the OCR engine's image limit.
+  $w = $x1 - $x0; $h = $y1 - $y0
+
+  $src = New-Object System.Drawing.Bitmap $w, $h
+  $sg = [System.Drawing.Graphics]::FromImage($src)
+  $sg.CopyFromScreen($bounds.X + $x0, $bounds.Y + $y0, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+  $sg.Dispose()
+
+  # Check polarity before masking the popup so a dark mask cannot flip a light label.
+  $stepX = [Math]::Max(1, [int]($w / 28)); $stepY = [Math]::Max(1, [int]($h / 16))
+  $lumSum = 0.0; $lumN = 0
+  for ($py = 0; $py -lt $h; $py += $stepY) {
+    for ($px = 0; $px -lt $w; $px += $stepX) {
+      $c = $src.GetPixel($px, $py)
+      $lumSum += (0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B); $lumN++
+    }
+  }
+  $avg = if ($lumN -gt 0) { $lumSum / $lumN } else { 0 }
+  $invert = ($avg -lt 118)
+
+  if ($exW -gt 0 -and $exH -gt 0) {
+    $mx = [Math]::Max(0, $exL); $my = [Math]::Max(0, $exT)
+    $mr = [Math]::Min($W, $exL + $exW); $mb = [Math]::Min($H, $exT + $exH)
+    $cutL = [Math]::Max(0, $mx - $x0); $cutT = [Math]::Max(0, $my - $y0)
+    $cutR = [Math]::Min($w, $mr - $x0); $cutB = [Math]::Min($h, $mb - $y0)
+    if ($cutR -gt $cutL -and $cutB -gt $cutT) {
+      $mg = [System.Drawing.Graphics]::FromImage($src)
+      $mg.FillRectangle($maskBrush, $cutL, $cutT, $cutR - $cutL, $cutB - $cutT)
+      $mg.Dispose()
+    }
+  }
+  $capMs = [int]$sw.ElapsedMilliseconds
+
+  $maxSide = [Math]::Max($w, $h)
+  $scale = 3.0
+  # Keep the scaled image plus its border inside the OCR engine's size limit.
+  if (($maxSide + 20) * $scale -gt ($maxImageDim - 8)) { $scale = ($maxImageDim - 8) / ($maxSide + 20) }
+  if ($scale -lt 1.0) { $scale = 1.0 }
+  if (($maxSide + 20) * $scale -gt $maxImageDim) { $scale = [Math]::Max(0.1, $maxImageDim / ($maxSide + 20)) }
+  $dw = [int][Math]::Round($w * $scale); $dh = [int][Math]::Round($h * $scale)
+  $border = [int][Math]::Round(10 * $scale)
+  $ow = $dw + 2 * $border; $oh = $dh + 2 * $border
+  $dst = New-Object System.Drawing.Bitmap $ow, $oh
+  $dg = [System.Drawing.Graphics]::FromImage($dst)
+  $bgColor = if ($invert) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::Black }
+  $dg.Clear($bgColor)
+  $dg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $dg.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+  $dg.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+  $contrast = 1.7
+  $sign = if ($invert) { -1.0 } else { 1.0 }
+  $offset = if ($invert) { 0.5 + 0.5 * $contrast } else { 0.5 - 0.5 * $contrast }
+  $cm = New-Object System.Drawing.Imaging.ColorMatrix
+  $kr = 0.299 * $sign * $contrast; $kg = 0.587 * $sign * $contrast; $kb = 0.114 * $sign * $contrast
+  $cm.Matrix00 = $kr; $cm.Matrix01 = $kg; $cm.Matrix02 = $kb
+  $cm.Matrix10 = $kr; $cm.Matrix11 = $kg; $cm.Matrix12 = $kb
+  $cm.Matrix20 = $kr; $cm.Matrix21 = $kg; $cm.Matrix22 = $kb
+  $cm.Matrix40 = $offset; $cm.Matrix41 = $offset; $cm.Matrix42 = $offset
+  $cm.Matrix33 = 1.0; $cm.Matrix44 = 1.0
+  $ia = New-Object System.Drawing.Imaging.ImageAttributes
+  $ia.SetColorMatrix($cm)
+  $destRect = [System.Drawing.Rectangle]::FromLTRB($border, $border, $border + $dw, $border + $dh)
+  $dg.DrawImage($src, $destRect, 0, 0, $w, $h, [System.Drawing.GraphicsUnit]::Pixel, $ia)
+  $dg.Dispose(); $src.Dispose(); $ia.Dispose()
+
+  $ms = New-Object System.IO.MemoryStream
+  $dst.Save($ms, [System.Drawing.Imaging.ImageFormat]::Bmp)
+  $dst.Dispose()
+  $bytes = $ms.ToArray()
+  $ms.Dispose()
+  $o0 = $sw.ElapsedMilliseconds
+  $res = Invoke-OcrBytes $bytes
+  $ocrMs = [int]($sw.ElapsedMilliseconds - $o0)
+
+  $outLines = New-Object System.Collections.ArrayList
+  $parts = New-Object System.Collections.ArrayList
+  foreach ($ln in $res.Lines) {
+    $words = New-Object System.Collections.ArrayList
+    $minX = 1.0e9; $minY = 1.0e9; $maxX = -1.0; $maxY = -1.0
+    foreach ($word in $ln.Words) {
+      $r = $word.BoundingRect
+      $wx = [int][Math]::Round((($r.X - $border) / $scale) + $x0)
+      $wy = [int][Math]::Round((($r.Y - $border) / $scale) + $y0)
+      $ww = [int][Math]::Max(1, [Math]::Round($r.Width / $scale))
+      $wh = [int][Math]::Max(1, [Math]::Round($r.Height / $scale))
+      $cx = $wx + $ww / 2; $cy = $wy + $wh / 2
+      if ($cx -lt ($x0 - 3) -or $cx -gt ($x0 + $w + 3) -or $cy -lt ($y0 - 3) -or $cy -gt ($y0 + $h + 3)) { continue }
+      $wt = ([string]$word.Text).Trim()
+      if ($wt.Length -eq 0) { continue }
+      [void]$words.Add(@{ text = $wt; x = $wx; y = $wy; w = $ww; h = $wh })
+      if ($wx -lt $minX) { $minX = $wx }
+      if ($wy -lt $minY) { $minY = $wy }
+      if (($wx + $ww) -gt $maxX) { $maxX = $wx + $ww }
+      if (($wy + $wh) -gt $maxY) { $maxY = $wy + $wh }
+    }
+    if ($maxX -lt 0) { continue }
+    $lineText = ''
+    foreach ($lw in $words) {
+      if ($lineText.Length -gt 0) { $lineText += ' ' }
+      $lineText += [string]$lw.text
+    }
+    $entry = @{
+      text = $lineText
+      x = [int]$minX; y = [int]$minY
+      w = [int]($maxX - $minX); h = [int]($maxY - $minY)
+      words = $words
+    }
+    [void]$outLines.Add($entry)
+    [void]$parts.Add($lineText)
+  }
+  $checkText = ''
+  if ($parts.Count -gt 0) { $checkText = ($parts.ToArray()) -join ' ' }
+  $total = [int]$sw.ElapsedMilliseconds
+  return @{
+    ok = $true
+    text = $checkText; lines = $outLines
+    x = $x0; y = $y0; w = $w; h = $h
+    ms = $total; captureMs = $capMs; ocrMs = $ocrMs; verifyMs = $total
+    scale = [Math]::Round($scale, 2); inverted = $invert
+    width = $ow; height = $oh
+  }
+}
+
 # Warm up once so the first real request is fast.
 $warm = [System.Diagnostics.Stopwatch]::StartNew()
 try { $null = Read-Screen 0 0 0 0 $false } catch { }
@@ -243,6 +391,16 @@ while ($true) {
       $withWords = $true
       if ($null -ne $cmd.words) { $withWords = [bool]$cmd.words }
       $r = Read-Screen $exL $exT $exW $exH $withWords
+      $r.id = $id
+      Emit $r
+    } elseif ($op -eq 'verify') {
+      if ($null -eq $cmd.rect) { throw 'verify needs a rect' }
+      $exL = 0; $exT = 0; $exW = 0; $exH = 0
+      if ($null -ne $cmd.exclude) {
+        $exL = [int]$cmd.exclude.x; $exT = [int]$cmd.exclude.y
+        $exW = [int]$cmd.exclude.w; $exH = [int]$cmd.exclude.h
+      }
+      $r = Verify-Region ([int]$cmd.rect.x) ([int]$cmd.rect.y) ([int]$cmd.rect.w) ([int]$cmd.rect.h) $exL $exT $exW $exH
       $r.id = $id
       Emit $r
     } elseif ($op -eq 'ping') {

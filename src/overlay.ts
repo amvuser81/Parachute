@@ -41,13 +41,19 @@ const pa = (window as unknown as { parachute?: OverlayBridge }).parachute;
 
 const root = document.getElementById('root')!;
 const tones: Record<Tone, string> = {
-  accent: '#2f6bff',
-  warn: '#ff9f1a',
-  ok: '#1fbf75',
+  accent: '#2dd4bf',
+  warn: '#fbbf24',
+  ok: '#34d399',
 };
 
-const DEFAULT_BG = '#10192e';
-const DEFAULT_FG = '#ffffff';
+const labelStyles: Record<Tone, { bg: string; fg: string }> = {
+  accent: { bg: '#0f1c25', fg: '#e6fafa' },
+  warn: { bg: '#3a2a08', fg: '#fde68a' },
+  ok: { bg: '#062f28', fg: '#a7f3d0' },
+};
+
+const DEFAULT_BG = '#0f1c25';
+const DEFAULT_FG = '#e6fafa';
 const EMPTY_TEACH: TeachOverlayState = {
   active: false,
   prompt: '',
@@ -161,8 +167,9 @@ function render() {
     const el = document.createElement('div');
     el.className = item.shape === 'card' ? 'ov-card' : 'ov-label';
     el.textContent = item.text || '';
-    const bg = item.bg || (item.tone === 'warn' ? '#3a2404' : item.tone === 'ok' ? '#06301f' : DEFAULT_BG);
-    const fg = item.fg || DEFAULT_FG;
+    const toneStyle = labelStyles[(item.tone || 'accent') as Tone] || labelStyles.accent;
+    const bg = item.bg || toneStyle.bg || DEFAULT_BG;
+    const fg = item.fg || toneStyle.fg || DEFAULT_FG;
     el.style.background = bg;
     el.style.color = fg;
     if (item.shape === 'card') {
@@ -191,7 +198,7 @@ function render() {
     const cross = document.createElement('div');
     cross.className = 'ov-cross';
     cross.innerHTML =
-      '<svg viewBox="0 0 26 26" width="26" height="26"><circle cx="13" cy="13" r="9" fill="none" stroke="#ffffff" stroke-width="2"/><circle cx="13" cy="13" r="2.5" fill="#2f6bff"/></svg>';
+      '<svg viewBox="0 0 26 26" width="26" height="26"><circle cx="13" cy="13" r="9" fill="none" stroke="#ffffff" stroke-width="2"/><circle cx="13" cy="13" r="2.5" fill="#2dd4bf"/></svg>';
     wrap.appendChild(cross);
     wrap.addEventListener('mousemove', (e) => {
       cross.style.left = `${e.clientX}px`;

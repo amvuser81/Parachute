@@ -9,7 +9,18 @@ import {
   stepLabel,
   type Step,
 } from './agent';
-import { matchReaderWordsDetailed, TARGET_CONFIDENCE, wordAtPoint } from './reader';
+import { checkOcrTarget, verifyReaderLines } from './ocrCheck';
+import {
+  describeReader,
+  matchReaderWordsDetailed,
+  queryTextConfidence,
+  TARGET_CONFIDENCE,
+  textAgreement,
+  uniqueLineItems,
+  verifyReaderReading,
+  wordAtPoint,
+  type OcrVerifyInput,
+} from './reader';
 import {
   parseSkillJson,
   phraseSimilarity,
@@ -268,6 +279,18 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     );
   }
   {
+    const verifyTarget = (
+      primaryText: string,
+      query: string,
+      secondaryText: string,
+      primaryConfidence = 1,
+      extra: Pick<OcrVerifyInput, 'primaryHit' | 'secondaryLines'> = {},
+    ) => verifyReaderReading({ primaryText, query, secondaryText, primaryConfidence, ...extra });
+    const verifyLine = (
+      primary: NonNullable<OcrVerifyInput['primaryHit']> & { text: string },
+      secondaryText: string,
+      secondaryLines: NonNullable<OcrVerifyInput['secondaryLines']> = [],
+    ) => verifyReaderReading({ primaryText: primary.text, primaryHit: primary, secondaryText, secondaryLines });
     const words = (text: string, x: number, y: number) =>
       text.split(' ').map((w, i) => ({ text: w, x: x + i * 34, y, w: 30, h: 14 }));
     const lines = [
@@ -288,6 +311,172 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     check('button confidence: different label is rejected', far.hit === null);
     const at = wordAtPoint(lines, 740, 468);
     check('wordAtPoint finds the Save button label', !!at && at.text === 'Save');
+
+    // Secondary OCR check consensus.
+    const okCheck = verifyTarget('Save', 'save', 'Save', 1);
+    check('OCR check: matching second pass confirms the target', okCheck.status === 'confirmed' && okCheck.confidence >= TARGET_CONFIDENCE && okCheck.agreement === 1);
+    const cropCheck = verifyTarget('New chat', 'new chat', '6 New chat', 1);
+    check('OCR check: extra crop text still confirms the target', cropCheck.status === 'confirmed' && cropCheck.confidence >= TARGET_CONFIDENCE);
+    const partialWord = verifyTarget('New', 'new', '3 New ch', 1);
+    check('OCR check: clipped neighbour text still confirms a single-word label', partialWord.status === 'confirmed' && partialWord.confidence >= TARGET_CONFIDENCE);
+    const gapCheck = verifyTarget('Open item', 'open item', 'Open the item', 1);
+    check('OCR check: extra words between matched tokens still confirm', gapCheck.status === 'confirmed' && gapCheck.confidence >= TARGET_CONFIDENCE);
+    const wrongCheck = verifyTarget('Save', 'save', 'Cancel', 1);
+    check('OCR check: a different second reading rejects the target', wrongCheck.status === 'mismatch' && wrongCheck.confidence < TARGET_CONFIDENCE, wrongCheck.reason);
+    const blurCheck = verifyTarget('Save', 'save', '5ave', 1);
+    check('OCR check: a distorted second reading rejects the target', blurCheck.status === 'mismatch' && blurCheck.confidence < TARGET_CONFIDENCE, blurCheck.reason);
+    const missingCheck = verifyTarget('Save', 'save', '', 1);
+    check('OCR check: an empty second reading rejects the target', missingCheck.status === 'mismatch' && missingCheck.confidence === 0);
+    check('OCR check: query scoring reads words in the second pass', queryTextConfidence('open item', 'Open Item dialog') >= TARGET_CONFIDENCE);
+    check('OCR check: text agreement rejects unrelated readings', textAgreement('Save', 'Cancel') < 0.8, textAgreement('Save', 'Cancel').toFixed(2));
+
+    // Positional agreement: the second pass must find the words inside the first target box.
+    const firstHit = { x: 100, y: 50, w: 40, h: 14 };
+    const samePlace = verifyTarget('Save', 'save', 'Save', 1, {
+      primaryHit: firstHit,
+      secondaryLines: [{ text: 'Save', words: [{ text: 'Save', x: 101, y: 50, w: 38, h: 14 }] }],
+    });
+    check('OCR check: words at the same place confirm the target', samePlace.status === 'confirmed' && samePlace.confidence >= TARGET_CONFIDENCE, samePlace.reason);
+    const moved = verifyTarget('Save', 'save', 'Save', 1, {
+      primaryHit: firstHit,
+      secondaryLines: [{ text: 'Save', words: [{ text: 'Save', x: 300, y: 50, w: 38, h: 14 }] }],
+    });
+    check('OCR check: words outside the target area reject the target', moved.status === 'mismatch' && moved.confidence === 0 && /outside the first target area/.test(moved.reason), moved.reason);
+    const noWords = verifyTarget('Save', 'save', 'Save', 1, { primaryHit: firstHit, secondaryLines: [{ text: 'Other', words: [{ text: 'Other', x: 101, y: 50, w: 38, h: 14 }] }] });
+    check('OCR check: missing word boxes reject the target', noWords.status === 'mismatch' && /could not locate the matched words/.test(noWords.reason), noWords.reason);
+    const noPositions = verifyTarget('Save', 'save', 'Save', 1, { primaryHit: firstHit });
+    check('OCR check: missing second-pass word positions reject the target', noPositions.status === 'mismatch' && /no word positions/.test(noPositions.reason), noPositions.reason);
+    const nearby = verifyTarget('New', 'new', 'New chat', 1, {
+      primaryHit: { x: 100, y: 50, w: 30, h: 14 },
+      secondaryLines: [{ text: 'New chat', words: [{ text: 'New', x: 100, y: 50, w: 26, h: 14 }, { text: 'chat', x: 130, y: 50, w: 32, h: 14 }] }],
+    });
+    check('OCR check: a neighbouring word does not replace the target', nearby.status === 'confirmed');
+    const duplicate = verifyTarget('New', 'new', 'New New', 1, {
+      primaryHit: { x: 100, y: 50, w: 30, h: 14 },
+      secondaryLines: [
+        {
+          text: 'New New',
+          words: [
+            { text: 'New', x: 300, y: 50, w: 26, h: 14 },
+            { text: 'New', x: 100, y: 50, w: 26, h: 14 },
+          ],
+        },
+      ],
+    });
+    check('OCR check: duplicate labels pick the match inside the target', duplicate.status === 'confirmed', duplicate.reason);
+    const duplicateOutside = verifyTarget('New', 'new', 'New New', 1, {
+      primaryHit: { x: 700, y: 50, w: 30, h: 14 },
+      secondaryLines: [
+        {
+          text: 'New New',
+          words: [
+            { text: 'New', x: 300, y: 50, w: 26, h: 14 },
+            { text: 'New', x: 100, y: 50, w: 26, h: 14 },
+          ],
+        },
+      ],
+    });
+    check('OCR check: duplicate labels fail closed when all matches are outside', duplicateOutside.status === 'mismatch' && /outside the first target area/.test(duplicateOutside.reason), duplicateOutside.reason);
+
+    // Shared helper: retry, status distinction, and position check.
+    const quiet = async () => {};
+    let calls = 0;
+    const retried = await checkOcrTarget(
+      async () => {
+        calls++;
+        return calls === 1
+          ? { ok: false, error: 'temporary failure' }
+          : { ok: true, text: 'Save', lines: [{ text: 'Save', x: 101, y: 50, w: 38, h: 14, words: [{ text: 'Save', x: 101, y: 50, w: 38, h: 14 }] }], ms: 5, verifyMs: 5 };
+      },
+      firstHit,
+      'Save',
+      'save',
+      1,
+      quiet,
+    );
+    check('OCR check helper: retries once and confirms a matching target', calls === 2 && retried.check.status === 'confirmed' && retried.check.confidence >= TARGET_CONFIDENCE);
+    const unavailable = await checkOcrTarget(async () => ({ ok: false, error: 'Simulated failure' }), firstHit, 'Save', 'save', 1, quiet);
+    check('OCR check helper: unavailable is a distinct status', unavailable.check.status === 'unavailable' && /second OCR pass unavailable/.test(unavailable.check.reason), unavailable.check.reason);
+    const stale = await checkOcrTarget(
+      async () => ({ ok: true, text: 'Save', lines: [{ text: 'Save', x: 300, y: 50, w: 38, h: 14, words: [{ text: 'Save', x: 300, y: 50, w: 38, h: 14 }] }], ms: 5, verifyMs: 5 }),
+      firstHit,
+      'Save',
+      'save',
+      1,
+      quiet,
+    );
+    check('OCR check helper: rejects a label found outside the target area', stale.check.status === 'mismatch' && /outside the first target area/.test(stale.check.reason), stale.check.reason);
+
+    // Screen-reading answers use the same verified line path.
+    const items = [{ text: 'One', x: 10, y: 10, w: 20, h: 10 }, { text: 'One', x: 200, y: 10, w: 20, h: 10 }, { text: 'Two', x: 10, y: 40, w: 20, h: 10 }];
+    const uniq = uniqueLineItems(items, 8);
+    check('screen read: unique line items keep one box per text', uniq.length === 2 && uniq[0].x === 10 && uniq[1].text === 'Two');
+    const readLines = [
+      { text: 'Dark Confirm 4821', x: 100, y: 50, w: 200, h: 20, words: [{ text: 'Dark', x: 100, y: 50, w: 40, h: 20 }, { text: 'Confirm', x: 145, y: 50, w: 70, h: 20 }, { text: '4821', x: 220, y: 50, w: 50, h: 20 }] },
+      { text: 'Light Confirm 7741', x: 100, y: 90, w: 210, h: 20, words: [{ text: 'Light', x: 100, y: 90, w: 45, h: 20 }, { text: 'Confirm', x: 150, y: 90, w: 70, h: 20 }, { text: '7741', x: 225, y: 90, w: 50, h: 20 }] },
+      { text: 'Wrong Target', x: 100, y: 130, w: 120, h: 20, words: [{ text: 'Wrong', x: 100, y: 130, w: 50, h: 20 }, { text: 'Target', x: 155, y: 130, w: 55, h: 20 }] },
+    ];
+    const fakeVerify = async (rect: { x: number; y: number; w: number; h: number }) => {
+      const src = readLines.find((l) => l.x >= rect.x && l.x + l.w <= rect.x + rect.w && l.y >= rect.y && l.y + l.h <= rect.y + rect.h) || readLines[0];
+      const text = src.text === 'Wrong Target' ? 'Changed Label' : src.text;
+      const words = src.words.map((w) => ({ ...w }));
+      if (text !== src.text) {
+        words[0] = { ...words[0], text: 'Changed' };
+        words[1] = { ...words[1], text: 'Label' };
+      }
+      return { ok: true, text, lines: [{ text, x: src.x, y: src.y, w: src.w, h: src.h, words }], ms: 5, verifyMs: 5 };
+    };
+    const readCheck = await verifyReaderLines(fakeVerify, readLines, quiet);
+    check('screen read: all confirmed lines are accepted', readCheck.status === 'partial' && readCheck.confirmed === 2 && readCheck.unconfirmed === 1 && readCheck.lines.length === 2 && readCheck.confidence >= TARGET_CONFIDENCE, readCheck.reason);
+    check('screen read: an unconfirmed line is kept out of the answer', !readCheck.lines.some((l) => l.text === 'Wrong Target') && /not confirmed/.test(readCheck.reason), readCheck.reason);
+    let mixedCalls = 0;
+    const mixedLines = [readLines[0], readLines[2], readLines[2]];
+    const mixedUnavailable = await verifyReaderLines(
+      async (rect) => {
+        mixedCalls++;
+        if (mixedCalls === 1) return { ok: true, text: 'Dark Confirm 4821', lines: [{ ...readLines[0] }], ms: 5, verifyMs: 5 };
+        if (mixedCalls === 2) return fakeVerify(rect);
+        return { ok: false, error: 'reader down' };
+      },
+      mixedLines,
+      quiet,
+    );
+    check('screen read: a later unavailable check keeps status unavailable', mixedUnavailable.status === 'unavailable' && mixedUnavailable.confirmed === 1 && mixedUnavailable.unconfirmed === 2 && /second OCR pass unavailable/.test(mixedUnavailable.reason) && mixedCalls === 4, `status=${mixedUnavailable.status} calls=${mixedCalls} reason=${mixedUnavailable.reason}`);
+    let unavailableCalls = 0;
+    const readUnavailable = await verifyReaderLines(
+      async () => {
+        unavailableCalls++;
+        return { ok: false, error: 'reader down' };
+      },
+      readLines,
+      quiet,
+    );
+    check('screen read: an unavailable check stops and is logged distinctly', readUnavailable.status === 'unavailable' && readUnavailable.confirmed === 0 && readUnavailable.unconfirmed === 3 && unavailableCalls === 2, `calls=${unavailableCalls}`);
+    const descOk = describeReader({ ok: true, lines: [{ text: 'Dark Confirm 4821', x: 100, y: 50, w: 200, h: 20 }] }, '1.20', { status: 'confirmed', total: 1, confirmed: 1, unconfirmed: 0, confidence: 0.94, agreement: 0.94, reason: 'ok' });
+    check('screen read: describe reports OCR confidence', descOk.includes('Dark Confirm 4821') && descOk.includes('OCR double-checked') && descOk.includes('confidence 0.94'));
+    const descBad = describeReader({ ok: true, lines: [] }, '1.20', { status: 'mismatch', total: 1, confirmed: 0, unconfirmed: 1, confidence: 0, agreement: 0.1, reason: 'second OCR pass disagreed' });
+    check('screen read: describe says when text is unconfirmed', descBad.includes('could not be confirmed') && !descBad.includes('Dark Confirm 4821'), descBad);
+    const lineBox = { text: 'Connect to workspace', x: 100, y: 50, w: 180, h: 18 };
+    const splitRow = verifyLine(lineBox, 'Connect to workspace', [
+      { text: 'Connect to', words: [{ text: 'Connect', x: 100, y: 50, w: 55, h: 18 }, { text: 'to', x: 160, y: 50, w: 15, h: 18 }] },
+      { text: 'workspace', words: [{ text: 'workspace', x: 180, y: 50, w: 75, h: 18 }] },
+    ]);
+    check('screen read: a row split into two second-pass lines still confirms', splitRow.status === 'confirmed' && splitRow.confidence >= TARGET_CONFIDENCE, splitRow.reason);
+    const droppedWord = verifyLine(lineBox, 'Connect workspace', [
+      { text: 'Connect workspace', words: [{ text: 'Connect', x: 100, y: 50, w: 55, h: 18 }, { text: 'workspace', x: 180, y: 50, w: 75, h: 18 }] },
+    ]);
+    check('screen read: a dropped small word still confirms the line', droppedWord.status === 'confirmed' && droppedWord.confidence >= TARGET_CONFIDENCE, droppedWord.reason);
+    const shiftedRow = verifyLine(lineBox, 'Connect to workspace', [
+      { text: 'Connect to workspace', words: [{ text: 'Connect', x: 600, y: 50, w: 55, h: 18 }, { text: 'to', x: 660, y: 50, w: 15, h: 18 }, { text: 'workspace', x: 680, y: 50, w: 75, h: 18 }] },
+    ]);
+    check('screen read: line words outside the first line area are rejected', shiftedRow.status === 'mismatch' && /outside the first line area/.test(shiftedRow.reason), shiftedRow.reason);
+    const changedRow = verifyLine(lineBox, 'Connect to workspace', [
+      { text: 'Different words here', words: [{ text: 'Different', x: 100, y: 50, w: 60, h: 18 }, { text: 'words', x: 165, y: 50, w: 40, h: 18 }, { text: 'here', x: 210, y: 50, w: 30, h: 18 }] },
+    ]);
+    check('screen read: different line text is rejected', changedRow.status === 'mismatch' && changedRow.confidence < TARGET_CONFIDENCE, changedRow.reason);
+    const longLineBox = { text: 'Approve the quarterly regional billing statement and continue', x: 100, y: 50, w: 500, h: 20 };
+    const prefixLine = verifyLine(longLineBox, 'Approve', [{ text: 'Approve', words: [{ text: 'Approve', x: 100, y: 50, w: 60, h: 20 }] }]);
+    check('screen read: a short prefix does not confirm a long line', prefixLine.status === 'mismatch' && /too little of the line/.test(prefixLine.reason) && prefixLine.confidence < TARGET_CONFIDENCE, prefixLine.reason);
   }
 
   /* Teach flow phrases */

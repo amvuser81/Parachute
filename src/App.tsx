@@ -10,7 +10,16 @@ import {
   type ScreenAction,
   type Step,
 } from './lib/agent';
-import { bridge, type OverlayItem, type ReaderStatus, type SkillsChangedEvent, type SpeechStatus } from './lib/native';
+import {
+  bridge,
+  type OverlayItem,
+  type ReaderLine,
+  type ReaderStatus,
+  type ReaderVerifyResult,
+  type SkillsChangedEvent,
+  type SpeechStatus,
+} from './lib/native';
+import { checkOcrTarget, verifyReaderLines, type VerifiedLinesResult } from './lib/ocrCheck';
 import {
   clip,
   describeReader,
@@ -18,8 +27,9 @@ import {
   normText,
   secsOf,
   TARGET_CONFIDENCE,
-  uniqueLines,
+  uniqueLineItems,
   wordAtPoint,
+  type OcrCheck,
   type ReaderHit,
 } from './lib/reader';
 import { runSelfTest } from './lib/selftest';
@@ -68,44 +78,6 @@ interface PendingTeach {
   trigger: string;
   confidence: number;
   reason: string;
-}
-
-interface Snapshot {
-  busy: boolean;
-  caption: string;
-  reply: string;
-  heard: string;
-  paused: boolean;
-  speech: SpeechStatus['state'];
-  reader: string;
-  lastTarget: Target | null;
-  teachStage: TeachStage;
-  pendingTeach: PendingTeach | null;
-  actions: string[];
-  lastSpoken: string | null;
-  teach: {
-    skillsDir: string;
-    stage: TeachStage;
-    draft: SkillDraft | null;
-    steps: SkillStep[];
-    stepLabels: string[];
-    template: string;
-    skills: { id: string; name: string; phrases: string[]; steps: number; source: string }[];
-    wait: WaitInfo | null;
-    waitCaption: string;
-    recordingStatus: string;
-    mission: TeachMissionState | null;
-    clipboardMsg: string;
-    lastOpenedUrl: string | null;
-    overlayActive: boolean;
-    overlayState: TeachOverlayState | null;
-  };
-}
-
-interface TestHook {
-  command: (text: string) => Promise<Snapshot>;
-  speech: (text: string, confidence?: number) => Snapshot;
-  state: () => Snapshot;
 }
 
 interface StepResult {
@@ -199,7 +171,6 @@ export default function App() {
   const waitTokenRef = useRef(0);
   const waitTimerRef = useRef<number | null>(null);
   const teachClickBusyRef = useRef(false);
-  const snapshotRef = useRef<Snapshot | null>(null);
 
   function respond(text: string) {
     setReply(text);
@@ -513,13 +484,15 @@ export default function App() {
   async function runScreen(action: ScreenAction, query: string, dead: () => boolean, quick = false): Promise<ScreenResult> {
     const b = bridge;
     if (!b) return { reply: 'Screen reading needs the Parachute Windows app.' };
-    const needWords = action === 'click' || action === 'doubleclick' || action === 'rightclick' || action === 'locate' || action === 'verify';
+    const targetAction = action === 'click' || action === 'doubleclick' || action === 'rightclick' || action === 'locate' || action === 'verify';
+    const verifyLines = action === 'describe' || action === 'text' || action === 'mark';
+    const needWords = targetAction || verifyLines;
     setCaption(stepLabel({ kind: 'screen', action, query }));
     const first = await b.readerRead({ words: needWords });
     if (dead()) return { reply: '' };
     let res = first;
-    let match = res.ok && needWords ? matchReaderWordsDetailed(res.lines || [], query) : null;
-    if (needWords && res.ok && (!match || !match.hit)) {
+    let match = res.ok && targetAction ? matchReaderWordsDetailed(res.lines || [], query) : null;
+    if (targetAction && res.ok && (!match || !match.hit)) {
       // One more try in case the screen was still changing or OCR missed a word.
       await sleep(320);
       if (dead()) return { reply: '' };
@@ -528,35 +501,103 @@ export default function App() {
       if (res.ok) match = matchReaderWordsDetailed(res.lines || [], query);
     }
     const hit: ReaderHit | null = match?.hit ?? null;
-    const conf = match?.confidence ?? 0;
+    const primaryConf = match?.confidence ?? 0;
+    let conf = primaryConf;
+    let check: OcrCheck | null = null;
+    let verifyRes: ReaderVerifyResult | null = null;
+    let screenRead: VerifiedLinesResult | null = null;
+    if (verifyLines && res.ok) {
+      let selected: ReaderLine[] = [];
+      if (action === 'describe') {
+        selected = uniqueLineItems(res.lines || [], 8) as ReaderLine[];
+      } else if (action === 'text') {
+        selected = uniqueLineItems(res.lines || [], 30) as ReaderLine[];
+      } else {
+        selected = (res.lines || []).slice(0, 20).filter((l) => {
+          const label = (l.text || '').trim();
+          return !!label && l.w >= 8 && l.h >= 6;
+        });
+      }
+      if (selected.length) setCaption(`${stepLabel({ kind: 'screen', action, query })} · OCR check`);
+      screenRead = await verifyReaderLines(b.readerVerify, selected);
+      if (dead()) return { reply: '' };
+      conf = screenRead.confidence;
+    }
+    if (targetAction && res.ok && hit) {
+      setCaption(`${stepLabel({ kind: 'screen', action, query })} · OCR check`);
+      const outcome = await checkOcrTarget(b.readerVerify, hit, hit.text, query, primaryConf);
+      if (dead()) return { reply: '' };
+      check = outcome.check;
+      verifyRes = outcome.verify;
+      conf = check.confidence;
+    }
+    const totalMs = (res.ms ?? 0) + (verifyRes?.ms ?? 0) + (screenRead?.verifyMs ?? 0);
+    const checkNote = targetAction
+      ? ` verifyMs=${verifyRes?.ms ?? 0} check=${check?.status ?? 'not run'} agreement=${(check?.agreement ?? 0).toFixed(2)}`
+      : verifyLines
+        ? ` verifyMs=${screenRead?.verifyMs ?? 0} check=${screenRead?.status ?? 'not run'} agreement=${(screenRead?.agreement ?? 0).toFixed(2)} confirmed=${screenRead?.confirmed ?? 0} unconfirmed=${screenRead?.unconfirmed ?? 0}`
+        : '';
+    const checkDetail = targetAction
+      ? check && check.status !== 'confirmed'
+        ? ` ocrCheck=${clip(check.reason, 100)}`
+        : ''
+      : screenRead && screenRead.unconfirmed > 0
+        ? ` ocrCheck=${clip(screenRead.reason, 120)}`
+        : '';
+    const logReason = targetAction ? (match?.reason ?? 'n/a') : verifyLines ? (screenRead?.reason ?? 'n/a') : (match?.reason ?? 'n/a');
     console.log(
-      `[screen] ${action}${query ? ` "${query}"` : ''} ${res.ok ? 'ok' : 'fail'} ms=${res.ms ?? 0} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${match?.reason ?? 'n/a'}`,
+      `[screen] ${action}${query ? ` "${query}"` : ''} ${res.ok ? 'ok' : 'fail'} ms=${totalMs} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0}${checkNote} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${logReason}${checkDetail}`,
     );
     b.log(
-      `screen ${action}${query ? ` "${clip(query, 40)}"` : ''} ok=${res.ok} ms=${res.ms ?? 0} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${clip(match?.reason ?? 'n/a', 80)}`,
+      `screen ${action}${query ? ` "${clip(query, 40)}"` : ''} ok=${res.ok} ms=${totalMs} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE}${checkNote} reason=${clip(logReason, 120)}${checkDetail}`,
     );
     if (!res.ok) return { reply: `I could not read the screen: ${res.error ?? 'the screen reader failed'}.` };
-    const secs = secsOf(res.ms);
+    if (targetAction && hit && check && check.status !== 'confirmed') {
+      const reason = `${action} "${clip(query, 40)}" OCR check failed: ${check.reason}`;
+      console.log('[confidence] ' + reason);
+      return { reply: TASK_FAILED_REPLY, failed: true, confidence: check.confidence, reason };
+    }
+    const secs = secsOf(totalMs);
     const scale = scaleRef.current || 1;
     const toDip = (v: number) => v / scale;
 
     if (action === 'describe') {
-      const text = describeReader(res, secs);
+      const checkInfo = screenRead
+        ? {
+            status: screenRead.status,
+            total: screenRead.total,
+            confirmed: screenRead.confirmed,
+            unconfirmed: screenRead.unconfirmed,
+            confidence: screenRead.confidence,
+            agreement: screenRead.agreement,
+            reason: screenRead.reason,
+          }
+        : undefined;
+      const text = describeReader(screenRead ? { ...res, lines: screenRead.lines } : res, secs, checkInfo);
       console.log('[screen] reply:', text.replace(/\n/g, ' | '));
-      return { reply: text };
+      return { reply: text, confidence: screenRead?.total ? screenRead.confidence : undefined };
     }
 
     if (action === 'text') {
-      const seen = uniqueLines(res.lines || []);
+      const sr = screenRead;
+      const allUnique = uniqueLineItems(res.lines || []);
       let text: string;
-      if (!seen.length) {
+      if (!allUnique.length) {
         text = `I did not find readable text on your screen. (Read in ${secs} s.)`;
+      } else if (!sr || sr.confirmed === 0) {
+        const why = sr?.reason ? ` ${clip(sr.reason, 140)}` : '';
+        text = `I could not confirm the text on your screen with the second OCR pass.${why} (Checked in ${secs} s.)`;
       } else {
-        const shown = seen.slice(0, 30).map((t) => `• ${clip(t, 100)}`);
-        text = `Text on your screen (${seen.length} lines, read in ${secs} s):\n${shown.join('\n')}${seen.length > 30 ? '\n…' : ''}`;
+        const shown = sr.lines.map((l) => `• ${clip(l.text.trim(), 100)}`);
+        const unconfNote =
+          sr.unconfirmed > 0
+            ? `\n${sr.unconfirmed} more line${sr.unconfirmed === 1 ? '' : 's'} could not be confirmed by the second OCR pass and ${sr.unconfirmed === 1 ? 'is' : 'are'} not shown.`
+            : '';
+        const moreNote = allUnique.length > 30 ? '\n…' : '';
+        text = `Text on your screen (${shown.length} line${shown.length === 1 ? '' : 's'} shown, OCR double-checked, confidence ${sr.confidence.toFixed(2)}, read in ${secs} s):\n${shown.join('\n')}${unconfNote}${moreNote}`;
       }
       console.log('[screen] reply:', text.replace(/\n/g, ' | '));
-      return { reply: text };
+      return { reply: text, confidence: sr?.total ? sr.confidence : undefined };
     }
 
     if (action === 'windows') {
@@ -581,8 +622,9 @@ export default function App() {
         items.push({ id: uid('sw'), shape: 'box', x, y, w: ww, h: hh, tone: w.front ? 'accent' : 'warn' });
         items.push({ id: uid('swl'), shape: 'label', x: x + ww / 2, y: y - 2, text: clip(w.title, 34), tone: w.front ? 'accent' : 'warn' });
       }
-      const lines = res.lines || [];
-      for (const l of lines.slice(0, 20)) {
+      const sr = screenRead;
+      const lines = sr ? sr.lines : [];
+      for (const l of lines) {
         const label = (l.text || '').trim();
         if (!label || l.w < 8 || l.h < 6) continue;
         const x = toDip(l.x);
@@ -593,16 +635,33 @@ export default function App() {
         if (ww > 24) items.push({ id: uid('stl'), shape: 'label', x: x + ww / 2, y: y - 2, text: clip(label, 28), tone: 'ok' });
       }
       const boxes = items.filter((i) => i.shape === 'box').length;
-      if (!boxes) return { reply: `I did not find clear text or windows to mark. (Read in ${secs} s.)` };
+      if (!boxes) {
+        if (sr && sr.total > 0 && sr.confirmed === 0) {
+          const text = `I could not confirm anything to mark: the second OCR pass did not confirm the screen text. (Checked in ${secs} s.)`;
+          console.log('[screen] reply:', text);
+          return { reply: text, confidence: 0 };
+        }
+        return { reply: `I did not find clear text or windows to mark. (Read in ${secs} s.)` };
+      }
       setCaption('Marking text and windows on your screen');
       b.overlayDraw(items);
       await sleep(3500);
       if (dead()) return { reply: '' };
       b.overlayClear();
       b.overlayHide();
-      const text = `Marked ${boxes} areas on your screen: ${wins.length} window${wins.length === 1 ? '' : 's'} and ${lines.length} text line${lines.length === 1 ? '' : 's'} found. (Read in ${secs} s.)`;
+      const lineNote =
+        sr && sr.total > 0
+          ? sr.confirmed > 0
+            ? `, OCR double-checked, confidence ${sr.confidence.toFixed(2)}`
+            : ', OCR check did not confirm the screen text'
+          : '';
+      const unconfNote =
+        sr && sr.unconfirmed > 0
+          ? ` ${sr.unconfirmed} text line${sr.unconfirmed === 1 ? '' : 's'} could not be confirmed and ${sr.unconfirmed === 1 ? 'was' : 'were'} not marked.`
+          : '';
+      const text = `Marked ${boxes} areas on your screen: ${wins.length} window${wins.length === 1 ? '' : 's'} and ${lines.length} text line${lines.length === 1 ? '' : 's'} found${lineNote}.${unconfNote} (Read in ${secs} s.)`;
       console.log('[screen] reply:', text);
-      return { reply: text };
+      return { reply: text, confidence: sr?.total ? sr.confidence : undefined };
     }
 
     if (action === 'verify') {
@@ -611,7 +670,7 @@ export default function App() {
         console.log('[confidence] ' + reason);
         return { reply: TASK_FAILED_REPLY, failed: true, confidence: conf, reason };
       }
-      const text = `Verified "${clip(hit.text, 40)}" on screen (read in ${secs} s, confidence ${conf.toFixed(2)}).`;
+      const text = `Verified "${clip(hit.text, 40)}" on screen (read in ${secs} s, confidence ${conf.toFixed(2)}, OCR double-checked).`;
       console.log('[screen] reply:', text);
       return { reply: text, confidence: conf };
     }
@@ -636,7 +695,7 @@ export default function App() {
         { id: uid('sf'), shape: 'circle', x: ox, y: oy, w: ow, h: oh, tone: 'accent' },
         { id: uid('sfl'), shape: 'label', x: ox + ow / 2, y: oy - 2, text: shown, tone: 'accent' },
       ]);
-      const text = `Found "${shown}" at about ${cx}, ${cy} (read in ${secs} s). Say "click it", "double click it" or "right click it".`;
+      const text = `Found "${shown}" at about ${cx}, ${cy} (read in ${secs} s, OCR double-checked). Say "click it", "double click it" or "right click it".`;
       console.log('[screen] reply:', text);
       if (!quick) {
         await sleep(2200);
@@ -675,7 +734,7 @@ export default function App() {
     }
     lastTargetRef.current = { kind: 'hit', text: hit.text };
     const verb = action === 'doubleclick' ? 'Double-clicked' : action === 'rightclick' ? 'Right-clicked' : 'Clicked';
-    const text = `${verb} "${shown}" at ${cx}, ${cy} (read in ${secs} s).`;
+    const text = `${verb} "${shown}" at ${cx}, ${cy} (read in ${secs} s, OCR double-checked).`;
     console.log(`[confidence] ${action} "${shown}" ok confidence=${conf.toFixed(2)} candidates=${match?.candidates ?? 1}`);
     console.log('[screen] reply:', text);
     return { reply: text, confidence: conf };
@@ -1072,8 +1131,22 @@ export default function App() {
         if (res.ok) {
           const w = wordAtPoint(res.lines || [], x, y, 26);
           if (w && w.text.trim()) {
-            step = { op: 'clickText', text: w.text.trim(), button: 'left' };
-            console.log(`[teach] click ${x},${y} labelled "${w.text}"`);
+            let labelOk = false;
+            let labelWhy = '';
+            try {
+              const outcome = await checkOcrTarget(b.readerVerify, w, w.text, w.text, 1);
+              if (teachStageRef.current !== 'recording') return;
+              labelOk = outcome.check.status === 'confirmed';
+              if (!labelOk) labelWhy = outcome.check.reason;
+            } catch (err) {
+              labelWhy = err instanceof Error ? err.message : String(err);
+            }
+            if (labelOk) {
+              step = { op: 'clickText', text: w.text.trim(), button: 'left' };
+              console.log(`[teach] click ${x},${y} labelled "${w.text}" (OCR check confirmed)`);
+            } else {
+              console.log(`[teach] click ${x},${y} OCR check did not confirm label (${clip(labelWhy || 'unknown', 100)}); saved as clickPoint`);
+            }
           } else {
             console.log(`[teach] click ${x},${y} has no OCR label; saved as clickPoint`);
           }
@@ -1643,14 +1716,9 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, []);
 
-  /* ---------------- Test hook (only with PA_READER_TEST=1) ---------------- */
+  /* ---------------- Test hooks (test builds only) ---------------- */
 
-  const actionIds: string[] = [];
-  if (teachStage === 'waiting') actionIds.push('teach.open', 'teach.continue', 'teach.stop');
-  else if (teachStage !== 'idle') actionIds.push('teach.stop');
-  else if (pendingTeach) actionIds.push('teach.accept', 'teach.decline');
-
-  snapshotRef.current = {
+  const readTestState = () => ({
     busy,
     caption,
     reply,
@@ -1661,72 +1729,45 @@ export default function App() {
     lastTarget: lastTargetRef.current,
     teachStage,
     pendingTeach,
-    actions: actionIds,
     lastSpoken: lastSpokenRef.current,
-    teach: {
-      skillsDir: skillsDirRef.current,
-      stage: teachStage,
-      draft:
-        teachStage === 'idle'
-          ? null
-          : { ...draft, phrases: [...draft.phrases], steps: [...draft.steps] },
-      steps: teachStage === 'idle' ? [] : [...draft.steps],
-      stepLabels: teachStage === 'idle' ? [] : draft.steps.map(stepLabelForSkill),
-      template: teachStage === 'idle' ? '' : buildFreebuffPrompt(draft, skills, skillsDirRef.current),
-      skills: skills.map((s) => ({ id: s.id, name: s.name, phrases: [...s.phrases], steps: s.steps.length, source: s.source })),
-      wait: waitInfo,
-      waitCaption,
-      recordingStatus,
-      mission: mission ? { ...mission } : null,
-      clipboardMsg,
-      lastOpenedUrl: lastOpenedUrlRef.current,
-      overlayActive: overlayTeachActiveRef.current,
-      overlayState: lastOverlayRef.current,
-    },
-  };
+    skillsDir: skillsDirRef.current,
+    draft,
+    skills,
+    wait: waitInfo,
+    waitCaption,
+    recordingStatus,
+    mission,
+    clipboardMsg,
+    lastOpenedUrl: lastOpenedUrlRef.current,
+    overlayActive: overlayTeachActiveRef.current,
+    overlayState: lastOverlayRef.current,
+  });
+  const testStateRef = useRef(readTestState);
+  testStateRef.current = readTestState;
 
   useEffect(() => {
+    if (!__OCR_TEST_HOOKS__) return;
     const b = bridge;
     if (!b?.readertest) return;
-    const hook: TestHook = {
-      command: async (text) => {
-        await runPlanRef.current(text);
-        await sleep(80);
-        return snapshotRef.current!;
-      },
-      speech: (text, confidence) => {
-        handleSpeechRef.current(text, confidence);
-        return snapshotRef.current!;
-      },
-      state: () => snapshotRef.current!,
-    };
-    (window as unknown as { __paTest?: TestHook }).__paTest = hook;
-    return () => {
-      delete (window as unknown as { __paTest?: TestHook }).__paTest;
-    };
-  }, []);
-
-  useEffect(() => {
-    const b = bridge;
-    if (!b?.readertest || !b.smoke) return;
     let alive = true;
-    const t = window.setTimeout(async () => {
-      for (let i = 0; i < 60 && alive; i++) {
-        const s = await b.readerStatus();
-        if (s.state === 'ready' || s.state === 'error') break;
-        await sleep(200);
-      }
-      for (const cmd of ['whats on my screen?', 'read the text on my screen', 'show what you see']) {
+    let dispose: (() => void) | undefined;
+    void import('../tests/ocr-e2e-renderer').then(
+      (mod) => {
         if (!alive) return;
-        const out = await runPlanRef.current(cmd);
-        console.log(`[screen] "${cmd}" -> ${out.replace(/\n/g, ' | ')}`);
-        await sleep(100);
-      }
-      if (alive) console.log('READERTEST_DONE');
-    }, 1200);
+        dispose = mod.installOcrTestHooks({
+          bridge: b,
+          run: (text) => runPlanRef.current(text),
+          speech: (text, confidence) => handleSpeechRef.current(text, confidence),
+          state: () => testStateRef.current(),
+        });
+      },
+      (err: unknown) => {
+        console.log(`[ocr-test] hook load failed: ${err instanceof Error ? err.message : String(err)}`);
+      },
+    );
     return () => {
       alive = false;
-      window.clearTimeout(t);
+      dispose?.();
     };
   }, []);
 
@@ -1829,10 +1870,13 @@ export default function App() {
             className="pa-ocr"
             data-pa="popup.reader"
             data-ready={readerFlag}
-            title={`Windows OCR: ${readerState}`}
+            title={`Windows OCR with second-pass check: ${readerState}`}
           >
             <i className="pa-dot" data-ready={readerFlag} />
-            OCR
+            <span>OCR</span>
+            <span className="pa-ocr-pass" aria-hidden="true">
+              2×
+            </span>
           </span>
           {bridge && speechState === 'error' ? (
             <button type="button" data-pa="popup.retry" onClick={retrySpeech}>

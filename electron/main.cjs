@@ -8,6 +8,9 @@ const isDev = process.env.PA_DEV === '1';
 const DEV_URL = process.env.PA_DEV_URL || 'http://127.0.0.1:5173';
 const SMOKE = process.argv.includes('--smoke');
 if (SMOKE) process.env.PA_SMOKE = '1';
+// Test-only module hook. Test runners set PA_TEST_HOOKS to a module path; normal runs load nothing.
+// The module can isolate user data before the paths below are resolved.
+const testHooks = process.env.PA_TEST_HOOKS ? require(path.resolve(process.env.PA_TEST_HOOKS)) : null;
 const SCRIPTS_DIR = path.join(app.getPath('userData'), 'scripts');
 const SKILLS_DIR = path.join(app.getPath('userData'), 'skills');
 const LOG_DIR = path.join(app.getPath('userData'), 'logs');
@@ -719,6 +722,11 @@ function sendSpeechEvent(ev) {
 }
 
 function startSpeech() {
+  if (testHooks && testHooks.skipSpeech) {
+    speechState = 'ready';
+    speechError = null;
+    return { ok: true };
+  }
   if (speechProc) return { ok: true };
   const script = path.join(SCRIPTS_DIR, 'speech.ps1');
   if (!fs.existsSync(script)) {
@@ -997,53 +1005,77 @@ function startReader() {
   });
 }
 
-function readScreen(options) {
+function popupExcludeRect() {
+  // Mask the Parachute popup so the reader never picks up Parachute's own text.
+  let exclude = { x: 0, y: 0, w: 0, h: 0 };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const b = mainWindow.getBounds();
+    const display = screen.getPrimaryDisplay();
+    const pb = display.bounds;
+    const sc = display.scaleFactor || 1;
+    const ix = Math.max(b.x, pb.x);
+    const iy = Math.max(b.y, pb.y);
+    const ir = Math.min(b.x + b.width, pb.x + pb.width);
+    const ib = Math.min(b.y + b.height, pb.y + pb.height);
+    if (ir > ix && ib > iy) {
+      exclude = {
+        x: Math.round((ix - pb.x) * sc),
+        y: Math.round((iy - pb.y) * sc),
+        w: Math.round((ir - ix) * sc),
+        h: Math.round((ib - iy) * sc),
+      };
+    }
+  }
+  return exclude;
+}
+
+function readerJob(payload, timeoutMs = 20000) {
   return new Promise((resolve) => {
     startReader();
     if (!readerProc) {
       resolve({ ok: false, error: readerError || 'The screen reader is not available.' });
       return;
     }
-    // Mask the Parachute popup so the reader never picks up Parachute's own text.
-    let exclude = { x: 0, y: 0, w: 0, h: 0 };
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      const b = mainWindow.getBounds();
-      const display = screen.getPrimaryDisplay();
-      const pb = display.bounds;
-      const sc = display.scaleFactor || 1;
-      const ix = Math.max(b.x, pb.x);
-      const iy = Math.max(b.y, pb.y);
-      const ir = Math.min(b.x + b.width, pb.x + pb.width);
-      const ib = Math.min(b.y + b.height, pb.y + pb.height);
-      if (ir > ix && ib > iy) {
-        exclude = {
-          x: Math.round((ix - pb.x) * sc),
-          y: Math.round((iy - pb.y) * sc),
-          w: Math.round((ir - ix) * sc),
-          h: Math.round((ib - iy) * sc),
-        };
-      }
-    }
-    // Keep the teach overlay visible while it reads the screen for a recorded click.
-    if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !teachOverlayActive) overlayWin.hide();
     const id = ++readerSeq;
     const started = Date.now();
     const timer = setTimeout(() => {
       if (pendingReader.delete(id)) resolve({ ok: false, error: 'The screen reader took too long.' });
-    }, 20000);
+    }, timeoutMs);
     pendingReader.set(id, (msg) => {
       clearTimeout(timer);
       resolve(msg.ok ? { ...msg, ms: Date.now() - started } : { ok: false, error: msg.error || 'The screen reader failed.' });
     });
-    const withWords = !(options && options.words === false);
     try {
-      readerProc.stdin.write(JSON.stringify({ id, op: 'read', exclude, words: withWords }) + '\n');
+      readerProc.stdin.write(JSON.stringify({ id, ...payload }) + '\n');
     } catch (err) {
       clearTimeout(timer);
       pendingReader.delete(id);
       resolve({ ok: false, error: err && err.message ? err.message : 'The screen reader is busy.' });
     }
   });
+}
+
+function readScreen(options) {
+  // Keep the teach overlay visible while it reads the screen for a recorded click.
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !teachOverlayActive) overlayWin.hide();
+  const withWords = !(options && options.words === false);
+  const job = readerJob({ op: 'read', exclude: popupExcludeRect(), words: withWords }, 20000);
+  return testHooks && testHooks.afterScreenRead ? testHooks.afterScreenRead(job) : job;
+}
+
+function verifyScreen(rect) {
+  const simulated = testHooks && testHooks.verifyScreen ? testHooks.verifyScreen(rect) : null;
+  if (simulated) return Promise.resolve(simulated);
+  if (!rect || typeof rect !== 'object') return Promise.resolve({ ok: false, error: 'The OCR check needs a screen region.' });
+  const x = Math.round(Number(rect.x));
+  const y = Math.round(Number(rect.y));
+  const w = Math.round(Number(rect.w));
+  const h = Math.round(Number(rect.h));
+  if (![x, y, w, h].every(Number.isFinite) || w < 4 || h < 4) {
+    return Promise.resolve({ ok: false, error: 'The OCR check region is empty.' });
+  }
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !teachOverlayActive) overlayWin.hide();
+  return readerJob({ op: 'verify', exclude: popupExcludeRect(), rect: { x, y, w, h } }, 8000);
 }
 
 /* ---------------- Overlay window ---------------- */
@@ -1193,7 +1225,7 @@ function ensureTeachWindow() {
     minWidth: 640,
     minHeight: 560,
     frame: false,
-    backgroundColor: '#0b1120',
+    backgroundColor: '#0a1017',
     title: 'Teach Parachute with Freebuff',
     icon: ICON_PATH,
     show: false,
@@ -1457,6 +1489,7 @@ ipcMain.handle('reader:load', () => {
   return readerStatus();
 });
 ipcMain.handle('reader:read', (_event, options) => readScreen(options));
+ipcMain.handle('reader:verify', (_event, rect) => verifyScreen(rect));
 
 /* Teach window IPC */
 ipcMain.handle('teach:show', (_event, options) => showTeachWindow(options));
@@ -1608,6 +1641,16 @@ function shutdownHelpers() {
   }
 }
 
+function exitApp(code) {
+  isQuitting = true;
+  try {
+    shutdownHelpers();
+  } catch (_err) {
+    /* ignore */
+  }
+  app.exit(code ? 1 : 0);
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -1630,6 +1673,13 @@ if (!gotLock) {
   startSpeech();
 
   app.whenReady().then(() => {
+    if (testHooks && testHooks.onReady) {
+      try {
+        testHooks.onReady({ logPath: LOG_PATH, finish: exitApp });
+      } catch (err) {
+        console.error('[test-hooks] onReady failed', err && err.stack ? err.stack : String(err));
+      }
+    }
     createWindow();
     createTray();
     startSkillsWatcher();

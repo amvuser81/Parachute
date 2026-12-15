@@ -100,6 +100,32 @@ export interface ReaderResult {
   windows?: ReaderWindow[];
 }
 
+export interface ReaderRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ReaderVerifyResult {
+  ok: boolean;
+  error?: string;
+  text?: string;
+  lines?: ReaderLine[];
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  ms?: number;
+  verifyMs?: number;
+  captureMs?: number;
+  ocrMs?: number;
+  scale?: number;
+  inverted?: boolean;
+  width?: number;
+  height?: number;
+}
+
 /* ---------------- Freebuff wait, skills and teach flow ---------------- */
 
 export interface FreebuffOpenResult {
@@ -211,6 +237,7 @@ export interface ParachuteBridge {
   readerStatus: () => Promise<ReaderStatus>;
   readerLoad: () => Promise<ReaderStatus>;
   readerRead: (options?: { words?: boolean }) => Promise<ReaderResult>;
+  readerVerify: (rect: ReaderRect) => Promise<ReaderVerifyResult>;
   onReader: (cb: (status: ReaderStatus) => void) => () => void;
 
   // Teach Parachute new tasks with Freebuff

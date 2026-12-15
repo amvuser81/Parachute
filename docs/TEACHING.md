@@ -177,13 +177,13 @@ Allowed step objects:
 | `launch` | `target` | Open a built-in app, folder, built-in site, allowed protocol link, or `http(s)` URL. Local paths and other programs are rejected. |
 | `focus` | `target` | Bring an open window to the front. |
 | `openUrl` | `url` (`http://` or `https://`) | Open a web page in the default browser. |
-| `clickText` | `text`, optional `button` (`left`/`right`), optional `double` | Find text with OCR and click it. |
+| `clickText` | `text`, optional `button` (`left`/`right`), optional `double` | Find text with OCR, confirm it with the second OCR pass, and click it. |
 | `clickPoint` | `x`, `y`, optional `button`, optional `double` | Click an exact screen pixel. Use only when there is no text label. |
 | `type` | `text` | Paste text into the focused window through the clipboard. |
 | `keys` | `keys` | Send keys with SendKeys syntax, for example `^s`, `{ENTER}`, `%{F4}`. |
 | `scroll` | `delta`, `amount`, optional `horizontal` | Turn the mouse wheel. |
 | `wait` | `ms` | Wait 0 to 60000 ms. |
-| `verifyText` | `text` | Check OCR for the text after the step. If confidence is too low, the task stops and offers teach mode. |
+| `verifyText` | `text` | Check OCR for the text after the step and confirm it with the second OCR pass. If confidence is too low or the readings disagree, the task stops and offers teach mode. |
 | `say` | `text` | Show a reply in the popup. |
 
 `{"op": "click", "text": "Save"}` is accepted as an alias for `clickText` at import.
@@ -194,6 +194,7 @@ Parachute uses internal confidence scores so it does not guess.
 
 - **Command confidence:** Before a task starts, the planner gives the phrase a score. Built-in commands score `1.00`. An exact taught phrase (name or phrase) wins first; built-in chains and single commands run next, so a partial or fuzzy skill phrase never takes over a built-in command such as `save` or `print`. A fuzzy skill match needs at least `0.80` phrase similarity. The threshold to start or continue is `0.75` (`COMMAND_CONFIDENCE`). The score and reason are written to the log.
 - **Screen target confidence:** When clicking, finding, or verifying text, Parachute needs at least `0.80` (`TARGET_CONFIDENCE`). Exact whole-word matches score highest. A standalone label such as a **Save** button beats the word "save" inside a longer sentence. Close labels get a partial score; unrelated words stay below the threshold.
+- **Second-pass OCR check:** Before a find, click, double click, right click or verify step runs, Parachute captures the matched target again and sends it through a second OCR pass. The crop is sized to the target, upscaled up to 3× within the OCR engine's size limit, flattened to high-contrast grayscale and flipped to dark text on light for dark themes. Both readings must match the query at `0.80` or higher and agree with each other at `0.80` or higher (`OCR_AGREEMENT_THRESHOLD`), and the matched words from the second pass must sit inside the first target area. The final confidence is the lowest of the first score, the second score and the agreement score. Recorded clicks use the same check; when a label is not confirmed, Parachute records `clickPoint` instead. A disagreement, empty reading, positional mismatch or failed check stops the task and offers teach mode. Screen-reading answers (`what's on my screen`, `read the text on my screen`, `show what you see`) run the same second pass on the lines they show or mark, report the confidence of the confirmed lines, and leave out unconfirmed lines with a count. Each line must agree on both readings, cover at least 80% of the first line, and have row words inside the first line box; missing word positions fail closed. If no line is confirmed, the reply says the text could not be confirmed. A single unavailable check marks the answer's status as unavailable; confirmed lines can still show with the unconfirmed count.
 - **Mid-run verification:** After every action, each screen step is checked again. A `verifyText` step that does not see its text stops the task.
 - **Wait and focus:** `launch` waits for a new window to appear and stay in the foreground before the next step runs (up to 5 seconds). If no new window comes to the front, the launch step stops the chain with an error; Parachute never falls back to an old window. This stops `open notepad then type hello` from typing into an old window.
 
@@ -213,7 +214,7 @@ The file rotates to `parachute.log.old` when it passes 512 KB. The log includes:
 
 - App version, tray creation, voice/OCR errors and helper exits.
 - Every plan start (built-in or skill id, confidence, steps), task done, confidence block before start, and mid-run stop with confidence and reason.
-- Every screen OCR action with timing, confidence, threshold, and match reason.
+- Every screen OCR action with timing, confidence, threshold, match reason, and for targets: `verifyMs`, `check=confirmed|mismatch|unavailable|not run` and `agreement`. A failed check adds `ocrCheck=<reason>`. Screen-reading answers (`screen describe`, `screen text`, `screen mark`) log `verifyMs`, `check=none|confirmed|partial|mismatch|unavailable`, `agreement`, `confirmed`, `unconfirmed` and the reason; unconfirmed text is not shown or marked.
 - Freebuff link attempts, wait ping counts, download state, detection evidence, stage changes, copy stage mode, clipboard mission loads (`teach: mission text loaded to clipboard`, `teach: clipboard load failed`), mission wait and finish lines (`teach: freebuff mission waiting id=...`, `teach: freebuff mission finished id=...`, `teach: mission finished via manual import id=...`), recording steps, undo, approval, skill saves, and cancellations.
 - The mission prompt text is not written to the log; only its character count is logged.
 - Skill folder watcher start, external additions, updates, removals, skipped invalid files, and file read errors.
@@ -238,8 +239,14 @@ These environment variables are for local tests only:
 | `PA_TEST_FREEBUFF=delay2` | Wait ping reports missing for the first two checks, then running on check 3. |
 | `PA_TEST_SAY=1` | Speech output is simulated: no audio plays, and the log shows `say [test]: <text>`. |
 | `PA_TEST_CLIPBOARD=fail` | Clipboard writes fail with `Simulated clipboard failure`. Tests the manual copy fallback. |
-| `PA_READER_TEST=1` | Exposes `window.__paTest` in the popup for automated tests. |
-| `PA_SELFTEST=1` + `--smoke` | Runs the renderer self-test (`SELFTEST_PASS` or `SELFTEST_FAIL`) and exits. |
+| `PA_TEST_HOOKS=<path>` | Loads a main-process test hook module. Tests point it to `tests/ocr-e2e-hooks.cjs`; normal runs load nothing. |
+| `PA_TEST_OCR=mismatch` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns `Simulated mismatch`. Tests the OCR check failure path and teach offer. |
+| `PA_TEST_OCR=error` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns an error. Tests the unavailable-check path. |
+| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which exposes `window.__paTest` in the popup for automated tests. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt a test. |
+| `PA_OCR_FIXTURE=1` | With the test hook module loaded, opens the rendered OCR test fixture window and enables its after-read swap hook for `tests/ocr-e2e.mjs`. |
+| `PA_OCR_E2E=real\|unavailable\|dpi` | With the test hook module loaded, runs the main-process OCR end-to-end driver and exits. |
+| `PA_USER_DATA=<folder>` | Read by `tests/ocr-e2e-hooks.cjs`: uses an isolated user-data folder for tests. |
+| `PA_SELFTEST=1` + `--smoke` | Runs the renderer self-test (`SELFTEST_PASS` or `SELFTEST_FAIL`) and exits. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt the run. |
 
 Self-test command from the project folder:
 
@@ -247,12 +254,22 @@ Self-test command from the project folder:
 PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 ```
 
+Full build and tests (built-in self-test plus real OCR end-to-end scenarios):
+
+```bash
+npm test
+npm run test:ocr
+node tests/ocr-e2e.mjs --only=real    # also: unavailable, dpi
+```
+
+The real OCR end-to-end test uses `tests/ocr-fixture.html` and drives the actual Electron crop, `reader:verify` and OCR path. It covers dark and light targets, a confirmed match, a genuine near-miss mismatch that blocks and offers teach mode, an unavailable check logged as unavailable, position rejection, a recorded click falling back to `clickPoint`, a long label, a swapped short prefix rejected by line coverage, a swapped line rejected by line consensus, and a 150% DPI crop wider than the old 1200px cap.
+
 ## Limits
 
 - Screen recording records where you click and what you say. It does not record keystrokes typed into other apps. Add typing or key steps with your voice or let Freebuff add them to the JSON.
 - `launch` stops the chain if a newly launched app does not show a new window in front within 5 seconds. Use `focus` and an explicit `wait` in the skill when an app reuses an existing window.
 - `clickPoint` steps use exact pixels. They can miss if the window moves or the screen resolution changes. Prefer `clickText` when a label is visible.
-- OCR can misread small, low-contrast, or stylised text. Parachute stops and offers teach mode instead of clicking when confidence is below `0.80`.
+- OCR can misread small, low-contrast, or stylised text. Parachute stops and offers teach mode instead of clicking when confidence is below `0.80`, when the second OCR pass disagrees, or when the check cannot run. Screen-reading answers show and mark only lines confirmed by the second pass, report their confidence, and count unconfirmed lines instead of showing them.
 - Voice recognition and links need a working microphone and default browser. The wait ping only checks local processes and files; it does not verify a Freebuff account.
 - The skills watcher only runs while Parachute is open. A skill file written while Parachute is closed loads at the next launch without an audible confirmation.
 - Audible confirmations use the default Windows speech synthesis voice. If no voice is installed, the log shows `say failed`; the new skill still loads and shows in the Teach window.

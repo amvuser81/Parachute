@@ -36,8 +36,13 @@ There is also a development console output with the same lines, prefixed with `[
 | `[app] task done: phrase="..." reply="..."` | Task finished and the reply that was shown. |
 | `[app] task blocked before start: confidence 0.00 < 0.75 (no command pattern matched)` | Phrase confidence was too low. Parachute showed the failure reply and teach offer. |
 | `[app] task stopped mid-run: confidence 0.40 (click "zebra" failed: ... (confidence 0.40 < 0.8))` | A screen target or verify step was below the target threshold. Parachute showed the failure reply and teach offer. |
-| `[app] screen click "Save" ok=true ms=558 confidence=1.00 threshold=0.8 reason=exact label match` | OCR read result for one screen step: action, query, read time, confidence, threshold and match reason. |
-| `[app] screen verify "saved" ok=true ...` | OCR result for a `verifyText` step. |
+| `[app] screen click "Save" ok=true ms=558 confidence=1.00 threshold=0.8 verifyMs=42 check=confirmed agreement=1.00 reason=exact label match` | OCR result for one screen step: action, query, total read time, confidence, threshold, second-pass time, check result and match reason. |
+| `[app] screen verify "saved" ok=true ... check=confirmed ...` | OCR result for a `verifyText` step. |
+| `[app] screen describe ok=true ... check=partial agreement=0.99 confirmed=6 unconfirmed=2 reason=...` | Screen-reading answer check for `what's on my screen` (also `screen text` for `read the text on my screen` and `screen mark` for `show what you see`/`mark`). `confirmed` lines were shown or marked; `unconfirmed` lines were left out. Each line is compared with the same second OCR pass; logs add `verifyMs`, `check`, `agreement`, `confirmed`, `unconfirmed` and the combined reason. |
+| `check=confirmed` / `check=partial` for screen reading | `confirmed` means every shown line passed the second pass; `partial` means some lines passed and the unconfirmed lines were omitted and counted. `check=mismatch` or `check=none` with `confirmed=0` means the answer said the text could not be confirmed. |
+| `check=confirmed agreement=0.96` | The second OCR pass read the target, matched the same words at the same place, and agreed with the first reading. Screen-reading lines also require at least 80% of the first line's text and matching row words inside the first line box. |
+| `check=mismatch ... ocrCheck=second OCR pass read "..." (match 0.33 < 0.8)` | The second OCR pass did not match the query, disagreed with the first reading, returned no word positions, or matched words outside the first target area. Parachute did not act; it offered teach mode. Screen-reading lines that fail the check are omitted and counted. |
+| `check=unavailable ... ocrCheck=second OCR pass unavailable: ...` | The check could not run. Parachute did not act; it offered teach mode. Check the OCR helper state and log. |
 | `teach: start source=voice\|tray\|confidence failure trigger=yes\|no` | Teach mode started and where it came from. |
 | `freebuff link opened context=teach\|again opened=true\|false` | Default-browser open attempt. A test flag makes `opened=false`. |
 | `freebuff link failed: ...` / `freebuff link error: ...` | The browser open call failed. The popup shows the error and offers **Open link again**. |
@@ -89,13 +94,19 @@ Popup shows **Voice is not ready** with **Retry**. The log has `voice helper err
 
 ### OCR or "find / click" fails
 
-The popup OCR dot shows the reader state, and the log has `screen ... ok=false` or a confidence line lower than the threshold.
+The popup OCR `2×` badge shows the reader state. The log has `screen ... ok=false`, a confidence lower than the threshold, `check=mismatch` when the second OCR pass disagrees, or `check=unavailable` when the check cannot run.
 
-- Wait for the OCR dot to turn green at startup (`screen reader ready in N ms`).
+- Wait for the OCR dot to turn teal at startup (`screen reader ready in N ms`).
 - Use the exact visible label. A button named **Save** matches better than a long sentence that contains the word "save".
 - A standalone label scores higher than the same word inside a sentence, so `find Save then click it` picks the **Save** button.
 - Bright, high-contrast text reads best. Small or stylised text may fall below `0.80`.
-- If a step fails, Parachute says the failure reply and offers teach mode. Check the `reason=` field in the log for the score and rule.
+- Every find, click and verify target gets a second OCR pass on a fresh high-contrast crop sized to the target (no fixed 1200×320 pixel cap), upscaled up to 3× within the OCR engine's `MaxImageDimension` limit. Look for `verifyMs=` and `check=confirmed`; `agreement` shows how closely the two readings match. Both readings must reach `0.80` on the target, and the second pass must find the matched words inside the first target area. A duplicate label elsewhere in the crop is ignored when the matching words sit inside the first target box.
+- Screen-reading answers check the lines they show or mark (`screen describe`, `screen text`, `screen mark`). Unconfirmed lines are counted and left out; when none pass, the reply says the text could not be confirmed by the second OCR pass.
+- If the log says `second OCR pass disagreed with the first`, `second OCR pass read "..."`, `matched the words outside the first target area`, or `returned no word positions`, the target may be covered, changing, too small, or too low-contrast. Make the label clear and try again.
+- If the second pass finds no matching text or cannot locate the matched words, Parachute treats it as a mismatch and blocks the action.
+- Screen-reading line checks reject a line if the second pass reads too little of it (under 80% coverage), reads different text, or returns no row words inside the first line box. One unavailable line marks the whole answer's check as `unavailable`; confirmed lines can still be shown with the unconfirmed count.
+- If the log says `check=unavailable` and `second OCR pass unavailable: ...`, the check failed. Check `reader:verify` and the OCR helper; Parachute blocks the action instead of guessing.
+- If a step fails, Parachute says the failure reply and offers teach mode. Check the `reason=` and `ocrCheck=` fields in the log for the score and rule.
 
 ### Chained commands run too early or type into the wrong window
 
@@ -217,8 +228,14 @@ Importing a skill with the same `id` replaces it in place. `skills: saved ... so
 | `PA_TEST_FREEBUFF=delay2` | Wait ping reports missing on checks 1 and 2, then running on check 3. Test auto-advance. |
 | `PA_TEST_SAY=1` | Simulates speech output. No audio plays; the log shows `say [test]: <text>`. |
 | `PA_TEST_CLIPBOARD=fail` | Clipboard writes return `{ ok: false, error: 'Simulated clipboard failure' }`. Tests the manual copy fallback. |
-| `PA_READER_TEST=1` | Adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. Real microphone audio is not used. |
-| `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. |
+| `PA_TEST_HOOKS=<path>` | Loads a main-process test hook module. `tests/ocr-e2e.mjs` points it to `tests/ocr-e2e-hooks.cjs`; normal runs load nothing. |
+| `PA_TEST_OCR=mismatch` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns the text `Simulated mismatch`. Tests the OCR check failure path and teach offer. |
+| `PA_TEST_OCR=error` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns `Simulated OCR check failure`. Tests the unavailable-check path. |
+| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt a test. |
+| `PA_OCR_FIXTURE=1` | With the test hook module loaded, opens the rendered OCR test fixture window (`tests/ocr-fixture.html`) and enables its after-read label swap hook. Used by `tests/ocr-e2e.mjs` only. |
+| `PA_OCR_E2E=real\|unavailable\|dpi` | With the test hook module loaded, runs the main-process OCR end-to-end driver (`tests/ocr-e2e-main.cjs`) and exits. Used by `tests/ocr-e2e.mjs` only. |
+| `PA_USER_DATA=<folder>` | Read by `tests/ocr-e2e-hooks.cjs`: uses a separate user-data folder for the run. Used by the self-test and OCR end-to-end tests so real skills and logs are not changed. |
+| `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt the run. |
 
 Self-test from the project folder:
 
@@ -228,12 +245,28 @@ PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 
 Look for `SELFTEST_PASS` and the check count. A failure prints `[selftest] FAIL <name>`.
 
+Full tests from the project folder (builds first, then runs the self-test and the real OCR end-to-end scenarios):
+
+```bash
+npm test
+```
+
+Real OCR end-to-end only:
+
+```bash
+npm run test:ocr                      # builds the test renderer, then runs all scenarios
+node tests/ocr-e2e.mjs --only=real    # also: unavailable, dpi (after a test build)
+```
+
+The OCR end-to-end test starts Electron with a rendered fixture window that covers the primary display and checks the real crop, `reader:verify` and OCR path: dark and light targets confirm, a near-miss target blocks and offers teach mode, a moved target is rejected by the position check, an unavailable check is logged as `check=unavailable`, a recorded click falls back to `clickPoint`, a long label confirms, a swapped short prefix is rejected by the line-coverage check, a swapped line is rejected by the line consensus check, and a 150% display-scale crop confirms. It uses a temporary `PA_USER_DATA` folder. The test fails if the position check, consensus threshold or unavailable status is broken.
+
 ### Checking the running app
 
-With `PA_READER_TEST=1` and `--remote-debugging-port=9224`:
+With a test build (`npm run build:test`), `PA_READER_TEST=1` and `--remote-debugging-port=9224`:
 
 - `window.parachute.appInfo()` returns version, whether packaged, `tray`, `skillsWatcher`, `skillsDir`, `userData`, `logPath`, `lastExternalUrl`, and `trayTooltip`.
 - `window.parachute.clipboardWrite(text)` writes text to the Windows clipboard through the main process and returns `{ ok, error? }`.
+- `window.parachute.readerRead({ words: true })` reads the screen and returns OCR lines and word boxes. `window.parachute.readerVerify({ x, y, w, h })` runs the second OCR pass on a screen-pixel rectangle and returns `{ ok, text, lines, ms, verifyMs, scale, inverted }`, with word boxes mapped back to screen pixels. `__paTest.verifyProbe(text, dx, dy)` runs the real secondary check on a real crop with an optionally shifted first box; the OCR end-to-end test uses it to prove the position check rejects a moved hit.
 - `__paTest.state()` returns the popup state: `busy`, `reply`, `heard`, `teachStage`, `pendingTeach`, `actions`, `lastSpoken`, and `teach` (`skillsDir`, `stage`, `draft`, `steps`, `template`, `skills`, `wait`, `waitCaption`, `recordingStatus`, `mission`, `clipboardMsg`, `lastOpenedUrl`, `overlayActive`, `overlayState`).
 - To test direct skill writes and the mission wait, start teach mode, confirm the clipboard holds the `/mission` template, then write a valid schema 1 skill JSON file with the draft `id` into `skillsDir` from another process. Watch `__paTest.state()` for `teach.mission.status === 'finished'`, the reply starting with `Freebuff finished.`, `lastSpoken`, and the log lines `teach: freebuff mission finished`, `skills: changed`, and `say [test]` (with `PA_TEST_SAY=1`).
 - Teach and overlay windows have their own DevTools targets (`teach.html`, `overlay.html`) when open.

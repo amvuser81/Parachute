@@ -10,8 +10,11 @@
     "dev": "vite --host 127.0.0.1",
     "dev:app": "set PA_DEV=1&& electron .",
     "build": "tsc --noEmit && vite build",
+    "build:test": "set PA_TEST_HOOKS_BUILD=1&& tsc --noEmit && vite build",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
+    "test": "npm run build:test && node tests/run-tests.mjs",
+    "test:ocr": "npm run build:test && node tests/ocr-e2e.mjs",
     "dist": "npm run build && electron-builder --win nsis --x64",
     "dist:dir": "npm run build && electron-builder --win dir --x64"
   },
