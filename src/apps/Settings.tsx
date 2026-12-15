@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { bridge } from '../lib/native';
 import { useDesktop } from '../lib/store';
 import type { SettingsState, Wallpaper } from '../lib/types';
 
@@ -46,6 +47,20 @@ export default function Settings() {
   const { state, set } = useDesktop();
   const s = state.settings;
   const [note, setNote] = useState('');
+  const [version, setVersion] = useState<string>(typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '');
+
+  useEffect(() => {
+    let alive = true;
+    bridge?.appInfo().then(
+      (info) => {
+        if (alive && info.version) setVersion(info.version);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const patch = (p: Partial<SettingsState>) => {
     set((prev) => ({ ...prev, settings: { ...prev.settings, ...p } }));
@@ -173,6 +188,16 @@ export default function Settings() {
       {/* Parachute */}
       <section style={{ ...sectionStyle }}>
         <div style={labelStyle}>Parachute</div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 0 12px' }}>
+          <div>
+            <div style={headingStyle}>Version</div>
+            <div style={hintStyle}>The Parachute build installed on this computer.</div>
+          </div>
+          <span data-pa="settings.version" style={{ fontSize: 12.5, fontWeight: 650, flex: 'none' }}>
+            Version {version || 'unknown'}
+          </span>
+        </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 0 12px' }}>
           <div>

@@ -41,7 +41,7 @@ The installer is per-user, so it does not need administrator rights. The build i
 - Repository: https://github.com/amvuser81/Parachute
 - Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.1
 - Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.1/Parachute-Setup-0.0.1.exe
-- SHA-256: `6741a22c26d59ab130dfb7874e398998f41fb6197c361ba8746b82e01ce23ac8` (size 88,074,080 bytes)
+- SHA-256: `82d4d61267899eb3376401d4eaa56c874c0149a16bde17ba6dba163e78d11ec4` (size 88,074,118 bytes)
 
 Build the installer from source with `npm install` then `npm run dist`.
 
