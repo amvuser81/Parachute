@@ -20,6 +20,8 @@ export interface NativeResult {
   y?: number;
   path?: string;
   target?: string;
+  title?: string;
+  text?: string;
   cancelled?: boolean;
 }
 
@@ -36,6 +38,13 @@ export interface SpeechEvent {
   text?: string;
   message?: string;
   confidence?: number;
+}
+
+export type SpeechState = 'idle' | 'starting' | 'ready' | 'error';
+
+export interface SpeechStatus {
+  state: SpeechState;
+  error?: string | null;
 }
 
 /* ---------------- Fast screen reader (Windows OCR) ---------------- */
@@ -87,36 +96,31 @@ export interface ReaderResult {
   windows?: ReaderWindow[];
 }
 
-export interface FeedRegion {
-  screen: { x: number; y: number; width: number; height: number };
-  window: { x: number; y: number; width: number; height: number };
-  scaleFactor: number;
-}
-
 export interface ParachuteBridge {
   desktop: true;
   platform: string;
   version: string;
   selftest?: boolean;
-  livetest?: boolean;
   readertest?: boolean;
+  smoke?: boolean;
   input: (cmd: Record<string, unknown>) => Promise<NativeResult>;
   screenInfo: () => Promise<ScreenInfo>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
+  quit: () => void;
   overlayShow: () => Promise<{ ok: boolean }>;
   overlayHide: () => Promise<{ ok: boolean }>;
   overlayDraw: (items: OverlayItem[]) => void;
   overlayClear: () => void;
   overlayPick: () => Promise<NativeResult>;
+  overlayCancelPick: () => Promise<{ ok: boolean }>;
   onOverlay: (cb: (items: OverlayItem[]) => void) => void;
   onPickMode: (cb: (on: boolean) => void) => void;
   sendPicked: (payload: { x?: number; y?: number; cancel?: boolean }) => void;
-  speechStart: () => Promise<{ ok: boolean }>;
+  speechStart: () => Promise<{ ok: boolean; error?: string }>;
   speechStop: () => Promise<{ ok: boolean }>;
-  onSpeech: (cb: (ev: SpeechEvent) => void) => void;
+  speechStatus: () => Promise<SpeechStatus>;
+  onSpeech: (cb: (ev: SpeechEvent) => void) => () => void;
   appInfo: () => Promise<{ version: string; platform: string; electron: string; packaged: boolean }>;
-  setFeedActive: (on: boolean) => Promise<{ ok: boolean }>;
-  feedRegion: () => Promise<FeedRegion | null>;
   readerStatus: () => Promise<ReaderStatus>;
   readerLoad: () => Promise<ReaderStatus>;
   readerRead: (options?: { words?: boolean }) => Promise<ReaderResult>;

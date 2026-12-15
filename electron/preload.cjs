@@ -9,15 +9,16 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.5',
+  version: process.env.PA_VERSION || '0.0.6',
   selftest: process.env.PA_SELFTEST === '1',
-  livetest: process.env.PA_LIVE_TEST === '1',
   readertest: process.env.PA_READER_TEST === '1',
+  smoke: process.env.PA_SMOKE === '1',
 
   // Real input / OS actions
   input: (cmd) => ipcRenderer.invoke('native:input', cmd),
   screenInfo: () => ipcRenderer.invoke('native:screen'),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
+  quit: () => ipcRenderer.send('app:quit'),
 
   // Overlay window
   overlayShow: () => ipcRenderer.invoke('overlay:show'),
@@ -25,18 +26,18 @@ contextBridge.exposeInMainWorld('parachute', {
   overlayDraw: (items) => ipcRenderer.send('overlay:draw', items),
   overlayClear: () => ipcRenderer.send('overlay:clear'),
   overlayPick: () => ipcRenderer.invoke('overlay:pick'),
+  overlayCancelPick: () => ipcRenderer.invoke('overlay:cancelpick'),
   onOverlay: (cb) => subscribe('overlay:render', cb),
   onPickMode: (cb) => subscribe('overlay:pickmode', cb),
   sendPicked: (payload) => ipcRenderer.send('overlay:picked', payload),
 
-  // Voice (Windows speech recognition)
+  // Voice (Windows speech recognition, always listening)
   speechStart: () => ipcRenderer.invoke('speech:start'),
   speechStop: () => ipcRenderer.invoke('speech:stop'),
+  speechStatus: () => ipcRenderer.invoke('speech:status'),
   onSpeech: (cb) => subscribe('speech:event', cb),
 
   appInfo: () => ipcRenderer.invoke('app:info'),
-  setFeedActive: (on) => ipcRenderer.invoke('feed:active', on),
-  feedRegion: () => ipcRenderer.invoke('feed:region'),
 
   // Fast screen reader (Windows OCR, runs locally)
   readerStatus: () => ipcRenderer.invoke('reader:status'),

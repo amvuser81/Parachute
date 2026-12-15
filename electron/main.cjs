@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, desktopCapturer, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -6,7 +6,10 @@ const { spawn } = require('child_process');
 const isDev = process.env.PA_DEV === '1';
 const DEV_URL = process.env.PA_DEV_URL || 'http://127.0.0.1:5173';
 const SMOKE = process.argv.includes('--smoke');
+if (SMOKE) process.env.PA_SMOKE = '1';
 const SCRIPTS_DIR = path.join(app.getPath('userData'), 'scripts');
+const POPUP_W = 400;
+const POPUP_H = 216;
 
 let mainWindow = null;
 let overlayWin = null;
@@ -14,18 +17,7 @@ let overlayReady = false;
 let pendingOverlay = null;
 let pendingPick = null;
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  });
-}
+/* ---------------- Helpers ---------------- */
 
 function copyScripts() {
   try {
@@ -47,6 +39,7 @@ const pendingInput = new Map();
 function startInput() {
   if (inputProc) return;
   const script = path.join(SCRIPTS_DIR, 'input.ps1');
+  if (!fs.existsSync(script)) return;
   inputProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
     windowsHide: true,
   });
@@ -101,34 +94,77 @@ function sendInput(cmd) {
 /* ---------------- Speech helper ---------------- */
 
 let speechProc = null;
+let speechState = 'idle'; // idle | starting | ready | error
+let speechError = null;
+
+function sendSpeechEvent(ev) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('speech:event', ev);
+  }
+}
 
 function startSpeech() {
   if (speechProc) return { ok: true };
   const script = path.join(SCRIPTS_DIR, 'speech.ps1');
-  speechProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
-    windowsHide: true,
-  });
+  if (!fs.existsSync(script)) {
+    speechState = 'error';
+    speechError = 'The voice helper script is missing.';
+    sendSpeechEvent({ type: 'error', message: speechError });
+    return { ok: false, error: speechError };
+  }
+  speechState = 'starting';
+  speechError = null;
+  let proc;
+  try {
+    proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-ParentPid', String(process.pid)], {
+      windowsHide: true,
+    });
+  } catch (err) {
+    speechState = 'error';
+    speechError = err && err.message ? err.message : 'The voice helper could not start.';
+    sendSpeechEvent({ type: 'error', message: speechError });
+    return { ok: false, error: speechError };
+  }
+  speechProc = proc;
+  if (proc.stdin) proc.stdin.on('error', () => {});
   let buf = '';
-  speechProc.stdout.on('data', (chunk) => {
+  proc.stdout.on('data', (chunk) => {
     buf += chunk.toString('utf8');
     let idx;
     while ((idx = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
       if (!line) continue;
+      let msg;
       try {
-        const msg = JSON.parse(line);
-        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speech:event', msg);
+        msg = JSON.parse(line);
       } catch (_err) {
-        /* ignore malformed line */
+        continue;
       }
+      if (msg.type === 'ready') {
+        speechState = 'ready';
+        speechError = null;
+      } else if (msg.type === 'error') {
+        speechState = 'error';
+        speechError = msg.message || 'Windows speech recognition failed.';
+      }
+      sendSpeechEvent(msg);
     }
   });
-  speechProc.stderr.on('data', () => {});
-  speechProc.on('exit', () => {
+  proc.stderr.on('data', () => {});
+  proc.on('error', (err) => {
+    if (speechProc !== proc) return;
     speechProc = null;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('speech:event', { type: 'stopped' });
+    speechState = 'error';
+    speechError = err && err.message ? err.message : 'The voice helper failed.';
+    sendSpeechEvent({ type: 'error', message: speechError });
+  });
+  proc.on('exit', () => {
+    if (speechProc !== proc) return;
+    speechProc = null;
+    if (speechState !== 'error') {
+      speechState = 'idle';
+      sendSpeechEvent({ type: 'stopped' });
     }
   });
   return { ok: true };
@@ -136,12 +172,14 @@ function startSpeech() {
 
 function stopSpeech() {
   if (speechProc) {
+    const proc = speechProc;
+    speechProc = null;
+    speechState = 'idle';
     try {
-      speechProc.kill();
+      proc.kill();
     } catch (_err) {
       /* already gone */
     }
-    speechProc = null;
   }
   return { ok: true };
 }
@@ -160,7 +198,9 @@ function readerStatus() {
 }
 
 function pushReaderStatus() {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('reader:event', readerStatus());
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('reader:event', readerStatus());
+  }
 }
 
 function setReaderState(state, error = null) {
@@ -264,9 +304,7 @@ function readScreen(options) {
       resolve({ ok: false, error: readerError || 'The screen reader is not available.' });
       return;
     }
-    // Mask the Parachute window so the reader never picks up Parachute's own text.
-    // The reader always captures the primary screen, so measure the window
-    // against the primary display and skip the mask if the window is elsewhere.
+    // Mask the Parachute popup so the reader never picks up Parachute's own text.
     let exclude = { x: 0, y: 0, w: 0, h: 0 };
     if (mainWindow && !mainWindow.isDestroyed()) {
       const b = mainWindow.getBounds();
@@ -378,6 +416,21 @@ function drawOverlay(items) {
   if (Array.isArray(items) && items.length > 0) win.showInactive();
 }
 
+function endPick() {
+  if (pendingPick) {
+    const done = pendingPick;
+    pendingPick = null;
+    done({ ok: false, cancelled: true });
+  }
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    overlayWin.setIgnoreMouseEvents(true, { forward: true });
+    overlayWin.setFocusable(false);
+    overlayWin.webContents.send('overlay:pickmode', false);
+    overlayWin.hide();
+  }
+  return { ok: true };
+}
+
 /* ---------------- IPC ---------------- */
 
 ipcMain.handle('native:input', (_event, cmd) => {
@@ -402,6 +455,8 @@ ipcMain.handle('shell:open', (_event, url) => {
   shell.openExternal(url);
   return { ok: true };
 });
+
+ipcMain.on('app:quit', () => app.quit());
 
 ipcMain.handle('overlay:show', () => showOverlay());
 ipcMain.handle('overlay:hide', () => {
@@ -438,6 +493,8 @@ ipcMain.handle('overlay:pick', () => {
   });
 });
 
+ipcMain.handle('overlay:cancelpick', () => endPick());
+
 ipcMain.on('overlay:picked', (_event, payload) => {
   const scale = screen.getPrimaryDisplay().scaleFactor;
   if (pendingPick) {
@@ -455,15 +512,12 @@ ipcMain.on('overlay:picked', (_event, payload) => {
     overlayWin.setIgnoreMouseEvents(true, { forward: true });
     overlayWin.setFocusable(false);
     overlayWin.webContents.send('overlay:pickmode', false);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show();
-      mainWindow.focus();
-    }
   }
 });
 
 ipcMain.handle('speech:start', () => startSpeech());
 ipcMain.handle('speech:stop', () => stopSpeech());
+ipcMain.handle('speech:status', () => ({ state: speechState, error: speechError }));
 
 ipcMain.handle('reader:status', () => readerStatus());
 ipcMain.handle('reader:load', () => {
@@ -479,55 +533,26 @@ ipcMain.handle('app:info', () => ({
   packaged: app.isPackaged,
 }));
 
-// Keep the Parachute window out of its own screen feed (and out of screenshots)
-// while the live feed runs, so the feed never shows itself. If the window covers
-// most of the screen, dock it to the right side first so the feed has room.
-let preLiveBounds = null;
-
-ipcMain.handle('feed:active', (_event, active) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
-  if (active) {
-    mainWindow.setContentProtection(true);
-    const b = mainWindow.getBounds();
-    const display = screen.getDisplayMatching(b);
-    const wa = display.workArea;
-    const covers = mainWindow.isMaximized() || (b.width * b.height) / (wa.width * wa.height) > 0.4;
-    if (covers) {
-      preLiveBounds = { bounds: mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() };
-      if (mainWindow.isMaximized()) mainWindow.unmaximize();
-      const width = Math.min(wa.width, Math.max(1060, Math.round(wa.width * 0.45)));
-      mainWindow.setBounds({ x: wa.x + wa.width - width, y: wa.y, width, height: wa.height });
-    }
-  } else {
-    mainWindow.setContentProtection(false);
-    if (preLiveBounds) {
-      mainWindow.setBounds(preLiveBounds.bounds);
-      if (preLiveBounds.maximized) mainWindow.maximize();
-      preLiveBounds = null;
-    }
-  }
-  return { ok: true };
-});
-
-// Screen and window bounds, so the feed can show only the part of the screen
-// that the Parachute window does not cover.
-ipcMain.handle('feed:region', () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return null;
-  const b = mainWindow.getBounds();
-  const display = screen.getDisplayMatching(b);
-  // Reader coordinates are primary-screen pixels, so report the primary scale.
-  return { screen: display.bounds, window: b, scaleFactor: screen.getPrimaryDisplay().scaleFactor };
-});
-
-/* ---------------- Main window ---------------- */
+/* ---------------- Popup window ---------------- */
 
 function createWindow() {
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
   mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 930,
-    minWidth: 1060,
-    minHeight: 680,
-    backgroundColor: '#10141c',
+    width: POPUP_W,
+    height: POPUP_H,
+    x: Math.round(wa.x + wa.width - POPUP_W - 16),
+    y: Math.round(wa.y + wa.height - POPUP_H - 16),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    maximizable: false,
+    minimizable: true,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    hasShadow: false,
+    skipTaskbar: false,
     title: 'Parachute',
     autoHideMenuBar: true,
     show: false,
@@ -538,20 +563,13 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  mainWindow.setMenuBarVisibility(false);
 
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('closed', () => {
     mainWindow = null;
-    stopSpeech();
-    stopReader();
-    if (overlayWin && !overlayWin.isDestroyed()) overlayWin.close();
-    if (inputProc) {
-      try {
-        inputProc.kill();
-      } catch (_err) {
-        /* ignore */
-      }
-    }
     app.quit();
   });
 
@@ -559,10 +577,7 @@ function createWindow() {
   if (SMOKE) {
     mainWindow.webContents.on('console-message', (_e, _level, message) => {
       console.log('[renderer]', message);
-      if (
-        typeof message === 'string' &&
-        (message.indexOf('SELFTEST_DONE') >= 0 || message.indexOf('LIVETEST_DONE') >= 0 || message.indexOf('READERTEST_DONE') >= 0)
-      ) {
+      if (typeof message === 'string' && (message.indexOf('SELFTEST_DONE') >= 0 || message.indexOf('READERTEST_DONE') >= 0)) {
         setTimeout(() => app.quit(), 300);
       }
     });
@@ -571,7 +586,7 @@ function createWindow() {
   if (isDev) mainWindow.loadURL(DEV_URL);
   else mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 
-  // Dev helper: save a PNG of the window and quit (PA_SHOT=<path>).
+  // Dev helper: save a PNG of the popup and quit (PA_SHOT=<path>).
   if (process.env.PA_SHOT) {
     const shotDelay = Number(process.env.PA_SHOT_DELAY || 3200);
     mainWindow.webContents.once('did-finish-load', () => {
@@ -588,7 +603,7 @@ function createWindow() {
     });
   }
 
-  if (SMOKE && process.env.PA_SELFTEST !== '1' && process.env.PA_LIVE_TEST !== '1' && process.env.PA_READER_TEST !== '1') {
+  if (SMOKE && process.env.PA_SELFTEST !== '1' && process.env.PA_READER_TEST !== '1') {
     mainWindow.webContents.once('did-finish-load', () => {
       setTimeout(() => {
         console.log('PARACHUTE_SMOKE_OK');
@@ -598,35 +613,9 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(() => {
-  copyScripts();
+/* ---------------- Startup ---------------- */
 
-  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
-    desktopCapturer
-      .getSources({ types: ['screen'] })
-      .then((sources) => {
-        if (sources.length > 0) callback({ video: sources[0] });
-        else callback({});
-      })
-      .catch(() => callback({}));
-  });
-
-  createWindow();
-  startReader();
-  // Warm the input helper at launch so the first click or open is not slow.
-  startInput();
-  sendInput({ op: 'ping' });
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-app.on('window-all-closed', () => {
-  app.quit();
-});
-
-app.on('before-quit', () => {
+function shutdownHelpers() {
   stopSpeech();
   stopReader();
   if (inputProc) {
@@ -635,5 +624,43 @@ app.on('before-quit', () => {
     } catch (_err) {
       /* ignore */
     }
+    inputProc = null;
   }
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  // Start every helper at once, before the window even loads, so OCR, input and
+  // voice are warm by the time the popup appears or the first command arrives.
+  copyScripts();
+  startReader();
+  startInput();
+  sendInput({ op: 'ping' });
+  startSpeech();
+
+  app.whenReady().then(() => {
+    createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+}
+
+app.on('window-all-closed', () => {
+  app.quit();
+});
+
+app.on('before-quit', () => {
+  shutdownHelpers();
+  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy();
 });

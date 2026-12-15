@@ -1,101 +1,192 @@
-import type { DesktopState } from './types';
+import {
+  buildPlan,
+  isPauseListenPhrase,
+  isQuitPhrase,
+  isResumeListenPhrase,
+  isStopPhrase,
+  stepLabel,
+  type Step,
+} from './agent';
 
-export interface SelfTestApi {
-  run: (cmd: string) => Promise<void>;
-  getState: () => DesktopState;
-  clickClosest: (target: string) => boolean;
+export interface SelfTestOptions {
+  hasBridge?: boolean;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+interface CheckResult {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
 
-export async function runSelfTest(api: SelfTestApi): Promise<void> {
-  const fails: string[] = [];
-  const check = (name: string, ok: boolean) => {
-    console.log(`[selftest] ${ok ? 'PASS' : 'FAIL'} ${name}`);
-    if (!ok) fails.push(name);
+export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean> {
+  const results: CheckResult[] = [];
+  const check = (name: string, ok: boolean, detail?: string) => {
+    results.push({ name, ok, detail });
   };
+  const first = (s: string): Step | undefined => buildPlan(s)?.steps[0];
+  const steps = (s: string): Step[] => buildPlan(s)?.steps ?? [];
+  const screen = (s: string, action: string, query?: string) => {
+    const st = first(s);
+    return !!st && st.kind === 'screen' && st.action === action && (query === undefined || (st.query ?? '') === query);
+  };
+  const native = (s: string, op: string, test?: (cmd: Record<string, unknown>) => boolean, idx = 0) => {
+    const st = buildPlan(s)?.steps[idx];
+    return !!st && st.kind === 'native' && st.cmd.op === op && (!test || test(st.cmd));
+  };
+  const keys = (s: string, k: string) => native(s, 'keys', (c) => c.keys === k);
+  const win = (s: string, k: string) => native(s, 'win', (c) => c.key === k);
 
-  // Auto-accept every review (same as a user pressing the confirm button).
-  const reviewer = window.setInterval(() => {
-    const btn = document.querySelector<HTMLElement>('[data-pa="review.confirm"]');
-    if (btn) btn.click();
-  }, 160);
+  /* Screen reading phrases */
+  check('describe: whats on my screen (no apostrophe)', screen('whats on my screen', 'describe'));
+  check("describe: what's on my screen?", screen("what's on my screen?", 'describe'));
+  check('describe: curly apostrophe', screen('what\u2019s on my screen', 'describe'));
+  check('describe: what is on the screen', screen('what is on the screen', 'describe'));
+  check('describe: what do you see', screen('what do you see', 'describe'));
+  check('describe: wake word', screen("Hey Parachute, what's on my screen?", 'describe'));
+  check('describe: polite lead-in', screen('Can you tell me what is on my screen', 'describe'));
+  check('read text', screen('read the text on my screen', 'text'));
+  check('mark: show what you see', screen('show what you see', 'mark'));
+  check('windows list', screen('what windows are open', 'windows'));
 
-  // Wait until the main window has rendered.
-  await sleep(600);
+  /* Finding and clicking text */
+  check('find Save', screen('find Save', 'locate', 'save'));
+  check('where is the Save button', screen('where is the Save button on my screen', 'locate', 'save'));
+  check('click Save', screen('click Save', 'click', 'save'));
+  check('click the Save button', screen('click the Save button', 'click', 'save'));
+  check('click on the Save button', screen('click on the Save button', 'click', 'save'));
+  check('double click the Save button', screen('double click the Save button', 'doubleclick', 'save'));
+  check('right-click Save', screen('right-click Save', 'rightclick', 'save'));
+  {
+    const st = first('click it');
+    check('click it is clickLast left', !!st && st.kind === 'clickLast' && st.button === 'left' && !st.double);
+  }
+  {
+    const st = first('double click that');
+    check('double click that is clickLast double', !!st && st.kind === 'clickLast' && st.double);
+  }
+  {
+    const st = first('right click it');
+    check('right click it is clickLast right', !!st && st.kind === 'clickLast' && st.button === 'right');
+  }
+  check('click at 600 400', native('click at 600 400', 'click', (c) => c.x === 600 && c.y === 400));
+  check('click at 600, 400', native('click at 600, 400', 'click', (c) => c.x === 600 && c.y === 400));
+  check('pick a point', first('pick a point')?.kind === 'pick');
+  {
+    const st = steps('pick a point then click there');
+    check(
+      'pick a point then click there',
+      st.length === 3 && st[0].kind === 'pick' && st[1].kind === 'wait' && st[2].kind === 'clickLast',
+    );
+  }
 
-  await api.run('help');
-  check('help replies', api.getState().notes.items.length > 0);
+  /* Keyboard, text, scrolling */
+  check('type preserves case', native('type Hello from Parachute', 'type', (c) => c.text === 'Hello from Parachute'));
+  check('type strips trailing period', native('Type Hello World.', 'type', (c) => c.text === 'Hello World'));
+  check('press ctrl s', keys('press ctrl s', '^s'));
+  check('press ctrl shift escape', keys('press ctrl shift escape', '^+{ESC}'));
+  check('press enter', keys('press enter', '{ENTER}'));
+  check('press the enter key', keys('press the enter key', '{ENTER}'));
+  check('press f5', keys('press f5', '{F5}'));
+  check('press the save button clicks text', screen('press the save button', 'click', 'save'));
+  check('press Save clicks text', screen('press Save', 'click', 'save'));
+  check('copy shortcut', keys('copy', '^c'));
+  check('paste shortcut', keys('paste', '^v'));
+  check('select all shortcut', keys('select all', '^a'));
+  check('scroll down 3', native('scroll down 3', 'scroll', (c) => c.delta === -120 && c.amount === 3));
+  check('scroll up', native('scroll up', 'scroll', (c) => c.delta === 120 && c.amount === 3));
+  check('scroll up two', native('scroll up two', 'scroll', (c) => c.delta === 120 && c.amount === 2));
+  check('scroll left 2', native('scroll left 2', 'scroll', (c) => c.delta === -120 && c.amount === 2 && c.horizontal === true));
+  check('scroll down a page', keys('scroll down a page', '{PGDN}'));
+  check('page up', keys('page up', '{PGUP}'));
+  check('scroll to top', keys('scroll to the top', '^{HOME}'));
 
-  await api.run('set speed to fastest');
-  check('fastest tier', api.getState().settings.tier === 'fastest');
-
-  await api.run('play 2048');
-  check('2048 opened', api.getState().browser.page === 'game');
-  const before = api.getState().browser.game.grid.join(',');
-  await api.run('left');
-  await api.run('down');
-  check('2048 moves', before !== api.getState().browser.game.grid.join(','));
-
-  const mailBefore = api.getState().mail.messages.length;
-  await api.run('send an email to Ada about lunch on Friday');
+  /* Apps, web, windows */
+  check('open notepad', native('open notepad', 'launch', (c) => c.target === 'notepad'));
+  check('open the calculator app', native('open the calculator app', 'launch', (c) => c.target === 'calculator'));
+  check('open the downloads folder', native('open the downloads folder', 'launch', (c) => c.target === 'downloads'));
+  check('open example.com adds https', native('open example.com', 'launch', (c) => c.target === 'https://example.com'));
+  check('switch to chrome', native('switch to chrome', 'focus', (c) => c.target === 'chrome'));
+  check('switch windows', keys('switch windows', '%{TAB}'));
+  check('close this window', keys('close this window', '%{F4}'));
+  check('close notepad', native('close notepad', 'closeapp', (c) => c.target === 'notepad'));
+  check('maximize', win('maximize', 'up'));
+  check('minimize the window', win('minimize the window', 'down'));
+  check('snap left', win('snap left', 'left'));
+  check('snap this window to the right', win('snap this window to the right', 'right'));
+  check('show the desktop', win('show the desktop', 'd'));
+  check('lock the computer', native('lock the computer', 'lock'));
   check(
-    'email sent',
-    api.getState().mail.messages.length === mailBefore + 1 &&
-      api.getState().mail.messages.some((m) => m.box === 'sent' && m.to.toLowerCase().includes('ada')),
+    'search the web',
+    native(
+      'search for cats',
+      'launch',
+      (c) => typeof c.target === 'string' && c.target.startsWith('https://www.google.com/search?q=cats'),
+    ),
   );
-
-  const notesBefore = api.getState().notes.items.length;
-  await api.run('write a note about today');
   check(
-    'note written',
-    api.getState().notes.items.length === notesBefore + 1 &&
-      api.getState().notes.items.some((n) => n.title.toLowerCase().includes('today') && n.body.length > 0),
+    'youtube search',
+    native(
+      'play jazz on youtube',
+      'launch',
+      (c) => typeof c.target === 'string' && c.target.startsWith('https://www.youtube.com/results?search_query=jazz'),
+    ),
   );
+  check('volume up', native('turn the volume up', 'volume', (c) => c.direction === 'up'));
+  check('mute', native('mute', 'volume', (c) => c.direction === 'mute'));
+  check('next track', native('next track', 'media', (c) => c.action === 'next'));
+  check('screenshot', native('screenshot', 'screenshot'));
+  check('clipboard read', native("what's on my clipboard", 'clipread'));
+  check('help', first('help')?.kind === 'say');
+  check('time', first('what time is it')?.kind === 'say');
 
-  await api.run('delete invoice-may');
-  check('file trashed', api.getState().files.items.find((f) => f.name === 'invoice-may')?.deleted === true);
-  await api.run('restore invoice-may');
-  check('file restored', api.getState().files.items.find((f) => f.name === 'invoice-may')?.deleted === false);
+  /* Chained commands */
+  {
+    const st = steps('open notepad then type hello');
+    check(
+      'chain: open notepad then type hello',
+      st.length === 3 &&
+        st[0].kind === 'native' &&
+        st[0].cmd.op === 'launch' &&
+        st[1].kind === 'wait' &&
+        st[2].kind === 'native' &&
+        st[2].cmd.op === 'type' &&
+        st[2].cmd.text === 'hello',
+    );
+    const st2 = steps('find Save then click it');
+    check(
+      'chain: find Save then click it',
+      st2.length === 3 && st2[0].kind === 'screen' && st2[0].action === 'locate' && st2[2].kind === 'clickLast',
+    );
+  }
+  check('unknown phrase returns no plan', buildPlan('make me a sandwich') === null);
 
-  await api.run('turn on dark mode');
-  check('dark mode on', api.getState().settings.dark === true);
-  await api.run('turn off dark mode');
-  check('dark mode off', api.getState().settings.dark === false);
+  /* Stop, pause, quit phrases */
+  check('stop', isStopPhrase('Stop.'));
+  check('stop it', isStopPhrase('stop it'));
+  check('cancel that', isStopPhrase('cancel that'));
+  check('stop listening is not stop', !isStopPhrase('stop listening'));
+  check('pause listening', isPauseListenPhrase('stop listening'));
+  check('start listening', isResumeListenPhrase('start listening'));
+  check('quit parachute', isQuitPhrase('quit parachute'));
+  check('close is not quit', !isQuitPhrase('close'));
+  check('step label', stepLabel({ kind: 'screen', action: 'click', query: 'save' }) === 'Clicking "save"');
 
-  await api.run('change the wallpaper to ocean');
-  check('wallpaper ocean', api.getState().settings.wallpaper === 'ocean');
+  /* Popup DOM checks */
+  if (typeof document !== 'undefined') {
+    const pop = document.querySelector('[data-pa="popup"]');
+    check('DOM popup rendered', !!pop);
+    check('DOM status element', !!document.querySelector('[data-pa="popup.status"]'));
+    check('DOM no text inputs (voice only)', document.querySelectorAll('input, textarea, [contenteditable="true"]').length === 0);
+    check('DOM no video or screen feed', document.querySelectorAll('video, canvas, iframe').length === 0);
+    check('DOM OCR indicator', !!document.querySelector('[data-pa="popup.reader"]'));
+  }
 
-  await api.run('search for skydiving weather and open the first result');
-  check('search and read', api.getState().browser.page === 'read');
-
-  await api.run('add a helmet to cart');
-  check('cart add', api.getState().browser.cart.some((c) => c.id === 'p5'));
-  await api.run('checkout');
-  check('checkout clears cart', api.getState().browser.cart.length === 0);
-
-  await api.run('message Sam saying I am on my way');
-  check(
-    'message sent',
-    api.getState().messages.threads.some((t) => t.id === 't2' && t.msgs.some((m) => m.from === 'me' && m.text.includes('on my way'))),
-  );
-
-  await api.run('show a recipe card');
-  check('recipe overlay dismissed', document.querySelector('.pa-ot-card') === null);
-
-  const teach = api.run('teach me layer masks');
-  await sleep(4500);
-  const clicked = api.clickClosest('photos.tool.mask');
-  await teach;
-  check('teach click reached the app', clicked && api.getState().photos.maskOpen === true);
-
-  await api.run("what's on my screen");
-  check('screen description', true);
-
-  await api.run('summarize my notes');
-  check('notes summary', true);
-
-  window.clearInterval(reviewer);
-  console.log(fails.length ? `SELFTEST_FAIL ${fails.join(' | ')}` : 'SELFTEST_PASS');
-  console.log('SELFTEST_DONE');
+  let failed = 0;
+  for (const r of results) {
+    if (!r.ok) failed++;
+    console.log(`[selftest] ${r.ok ? 'ok' : 'FAIL'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
+  }
+  console.log(`[selftest] ${results.length - failed}/${results.length} checks passed`);
+  console.log(failed ? `SELFTEST_FAIL ${failed} failed` : 'SELFTEST_PASS');
+  return failed === 0;
 }

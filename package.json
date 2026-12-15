@@ -1,8 +1,8 @@
 {
   "name": "parachute",
   "private": true,
-  "version": "0.0.5",
-  "description": "Parachute — talk to your computer, watch it happen. A Windows desktop app.",
+  "version": "0.0.6",
+  "description": "Parachute — control your whole PC with your voice. A small always-listening Windows popup.",
   "author": "Parachute",
   "type": "module",
   "main": "electron/main.cjs",
