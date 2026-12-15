@@ -1,12 +1,38 @@
 import {
   buildPlan,
+  COMMAND_CONFIDENCE,
   isPauseListenPhrase,
   isQuitPhrase,
   isResumeListenPhrase,
   isStopPhrase,
+  planCommand,
   stepLabel,
   type Step,
 } from './agent';
+import { matchReaderWordsDetailed, TARGET_CONFIDENCE, wordAtPoint } from './reader';
+import {
+  parseSkillJson,
+  phraseSimilarity,
+  skillToSteps,
+  SKILL_CONFIDENCE,
+  type Skill,
+} from './skills';
+import {
+  buildFreebuffPrompt,
+  COPY_INSTRUCTION,
+  draftToSkill,
+  isAgreementPhrase,
+  isApproveWorkflowPhrase,
+  isProceedPhrase,
+  isUndoPhrase,
+  isWaitContinuePhrase,
+  makeDraft,
+  parseTeachRequest,
+  planToSkillSteps,
+  RECORD_HINT,
+  RECORD_PROMPT,
+  TASK_FAILED_REPLY,
+} from './teach';
 
 export interface SelfTestOptions {
   hasBridge?: boolean;
@@ -59,6 +85,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('click on the Save button', screen('click on the Save button', 'click', 'save'));
   check('double click the Save button', screen('double click the Save button', 'doubleclick', 'save'));
   check('right-click Save', screen('right-click Save', 'rightclick', 'save'));
+  check('verify text Saved', screen('verify text Saved', 'verify', 'saved'));
+  check('check for Saved on screen', screen('check for Saved on screen', 'verify', 'saved'));
   {
     const st = first('click it');
     check('click it is clickLast left', !!st && st.kind === 'clickLast' && st.button === 'left' && !st.double);
@@ -81,6 +109,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
       st.length === 3 && st[0].kind === 'pick' && st[1].kind === 'wait' && st[2].kind === 'clickLast',
     );
   }
+  check('wait 2 seconds', first('wait 2 seconds')?.kind === 'wait' && (first('wait 2 seconds') as { ms?: number }).ms === 2000);
+  check('wait defaults to one second', first('wait')?.kind === 'wait' && (first('wait') as { ms?: number }).ms === 1000);
 
   /* Keyboard, text, scrolling */
   check('type preserves case', native('type Hello from Parachute', 'type', (c) => c.text === 'Hello from Parachute'));
@@ -157,14 +187,235 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
         st[2].cmd.text === 'hello',
     );
     const gap = st[1];
-    check('chain waits longer after opening an app', !!gap && gap.kind === 'wait' && gap.ms >= 800);
+    check('chain waits after opening an app', !!gap && gap.kind === 'wait' && gap.ms >= 400);
     const st2 = steps('find Save then click it');
     check(
       'chain: find Save then click it',
       st2.length === 3 && st2[0].kind === 'screen' && st2[0].action === 'locate' && st2[2].kind === 'clickLast',
     );
+    check(
+      'chain: find step is quick when it is followed by click it',
+      st2[0].kind === 'screen' && st2[0].quick === true,
+    );
+    const alone = first('find Save');
+    check('find alone is not quick', alone?.kind === 'screen' && alone.quick !== true);
   }
   check('unknown phrase returns no plan', buildPlan('make me a sandwich') === null);
+
+  /* Confidence scoring */
+  {
+    const known = planCommand('open notepad');
+    check('command confidence: built-in is 1.0', known.plan !== null && known.confidence === 1);
+    const unknown = planCommand('make me a sandwich');
+    check('command confidence: unknown is below threshold', unknown.plan === null && unknown.confidence < COMMAND_CONFIDENCE);
+    check('command confidence threshold is internal 0.75', COMMAND_CONFIDENCE === 0.75);
+    const skill: Skill = {
+      schema: 1,
+      id: 'weekly-report',
+      name: 'Weekly report',
+      phrases: ['print weekly report'],
+      steps: [
+        { op: 'launch', target: 'notepad' },
+        { op: 'type', text: 'Weekly report' },
+        { op: 'verifyText', text: 'Weekly report' },
+      ],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      source: 'local',
+    };
+    const sm = planCommand('print weekly report', { skills: [skill] });
+    check(
+      'skill plan: exact phrase matches with skill id',
+      !!sm.plan && sm.plan.skillId === 'weekly-report' && sm.confidence >= SKILL_CONFIDENCE && sm.plan.steps.length >= 5,
+    );
+    const fuzzy = planCommand('print the weekly report', { skills: [skill] });
+    check('skill plan: fuzzy phrase matches', !!fuzzy.plan && fuzzy.plan.skillId === 'weekly-report');
+    const wrong = planCommand('make me a sandwich', { skills: [skill] });
+    check('skill plan: unrelated phrase does not match', wrong.plan === null);
+    const invoiceSkill: Skill = {
+      schema: 1,
+      id: 'save-invoice',
+      name: 'Save my invoice',
+      phrases: ['save my invoice'],
+      steps: [{ op: 'clickText', text: 'Send' }],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      source: 'imported',
+    };
+    check('skill match: short command is below threshold against a longer skill phrase', phraseSimilarity('save', 'save my invoice') < SKILL_CONFIDENCE);
+    const saveCmd = planCommand('save', { skills: [invoiceSkill] });
+    check(
+      'skill dispatch: built-in save is not hijacked by a skill named save my invoice',
+      !!saveCmd.plan && !saveCmd.plan.skillId && saveCmd.plan.steps[0].kind === 'native' && saveCmd.plan.steps[0].cmd.op === 'keys' && saveCmd.plan.steps[0].cmd.keys === '^s',
+    );
+    const printCmd = planCommand('print', { skills: [skill] });
+    check(
+      'skill dispatch: built-in print is not hijacked by print weekly report',
+      !!printCmd.plan && !printCmd.plan.skillId && printCmd.plan.steps[0].kind === 'native' && printCmd.plan.steps[0].cmd.keys === '^p',
+    );
+    const exactSkill = planCommand('save my invoice', { skills: [invoiceSkill] });
+    check('skill dispatch: exact taught phrase runs the skill', !!exactSkill.plan && exactSkill.plan.skillId === 'save-invoice');
+    const partialSkill = planCommand('report', { skills: [skill] });
+    check('skill dispatch: one-word partial does not match a longer skill phrase or name', partialSkill.plan === null && partialSkill.confidence < COMMAND_CONFIDENCE);
+    const skillSteps = skillToSteps(skill);
+    check(
+      'skill steps include wait and verify screen',
+      skillSteps.some((s) => s.kind === 'wait') && skillSteps.some((s) => s.kind === 'screen' && s.action === 'verify'),
+    );
+  }
+  {
+    const words = (text: string, x: number, y: number) =>
+      text.split(' ').map((w, i) => ({ text: w, x: x + i * 34, y, w: 30, h: 14 }));
+    const lines = [
+      { text: 'Change the details below, then save your work.', words: words('Change the details below, then save your work.', 680, 260) },
+      { text: 'Save', words: [{ text: 'Save', x: 726, y: 462, w: 36, h: 11 }] },
+    ];
+    const m = matchReaderWordsDetailed(lines, 'save');
+    check(
+      'button confidence: standalone Save button beats save in a sentence',
+      !!m.hit && m.hit.x === 726 && m.confidence >= TARGET_CONFIDENCE,
+      `x=${m.hit?.x} conf=${m.confidence.toFixed(2)}`,
+    );
+    const miss = matchReaderWordsDetailed(lines, 'Zebra');
+    check('button confidence: missing target fails below threshold', miss.hit === null && miss.confidence < TARGET_CONFIDENCE);
+    const close = matchReaderWordsDetailed([{ text: 'Save', words: [{ text: 'Save', x: 10, y: 20, w: 30, h: 12 }] }], 'sav');
+    check('button confidence: close label is accepted', !!close.hit && close.confidence >= TARGET_CONFIDENCE);
+    const far = matchReaderWordsDetailed([{ text: 'Cancel', words: [{ text: 'Cancel', x: 10, y: 20, w: 40, h: 12 }] }], 'Save');
+    check('button confidence: different label is rejected', far.hit === null);
+    const at = wordAtPoint(lines, 740, 468);
+    check('wordAtPoint finds the Save button label', !!at && at.text === 'Save');
+  }
+
+  /* Teach flow phrases */
+  check('failure reply is exact', TASK_FAILED_REPLY === 'Sorry, but I was unable to complete your requested task; would you like to teach this task?');
+  check('agreement: yes', isAgreementPhrase('yes'));
+  check('agreement: yeah', isAgreementPhrase('yeah'));
+  check('agreement: sure', isAgreementPhrase('sure'));
+  check('agreement: ok', isAgreementPhrase('ok'));
+  check('agreement: okay', isAgreementPhrase('okay'));
+  check('agreement: I guess', isAgreementPhrase('I guess'));
+  check('agreement: yes please', isAgreementPhrase('yes please'));
+  check('agreement: no is not agreement', !isAgreementPhrase('no'));
+  check('agreement: open notepad is not agreement', !isAgreementPhrase('open notepad'));
+  {
+    const bare = parseTeachRequest('teach parachute a new task');
+    check('teach request: bare', !!bare && bare.task === '');
+    const withTask = parseTeachRequest('teach parachute to print my report');
+    check('teach request: task', !!withTask && withTask.task === 'print my report');
+    const me = parseTeachRequest('teach me how to fill the form');
+    check('teach request: teach me how to', !!me && me.task === 'fill the form');
+    check('teach request: not a teach command', parseTeachRequest('open notepad') === null);
+  }
+  check('wait continue phrase', isWaitContinuePhrase('I have Freebuff'));
+  check('approve workflow phrase', isApproveWorkflowPhrase('approve this workflow'));
+  check('proceed phrase', isProceedPhrase('proceed'));
+  check('undo phrase', isUndoPhrase('undo last step'));
+  check('record prompt mentions Proceed', RECORD_PROMPT.includes('Please speak or click on the area that needs to be interacted with') && RECORD_PROMPT.includes('Proceed'));
+  check('record hint mentions Approve this workflow', RECORD_HINT.includes('Approve this workflow'));
+
+  /* Recording spoken steps */
+  {
+    const r1 = planToSkillSteps('click Save');
+    check('record: click Save', r1.steps.length === 1 && r1.steps[0].op === 'clickText' && r1.steps[0].text === 'save');
+    const r2 = planToSkillSteps('type Hello World');
+    check('record: type keeps case', r2.steps.length === 1 && r2.steps[0].op === 'type' && r2.steps[0].text === 'Hello World');
+    const r3 = planToSkillSteps('press ctrl s');
+    check('record: press keys', r3.steps.length === 1 && r3.steps[0].op === 'keys' && r3.steps[0].keys === '^s');
+    const r4 = planToSkillSteps('wait 2 seconds');
+    check('record: wait', r4.steps.length === 1 && r4.steps[0].op === 'wait' && r4.steps[0].ms === 2000);
+    const r5 = planToSkillSteps('verify text Saved');
+    check('record: verify text', r5.steps.length === 1 && r5.steps[0].op === 'verifyText' && r5.steps[0].text === 'saved');
+    const r6 = planToSkillSteps('open notepad');
+    check('record: launch', r6.steps.length === 1 && r6.steps[0].op === 'launch' && r6.steps[0].target === 'notepad');
+    const r7 = planToSkillSteps('open example.com');
+    check('record: open URL', r7.steps.length === 1 && r7.steps[0].op === 'openUrl' && r7.steps[0].url === 'https://example.com');
+    const r8 = planToSkillSteps('say All done now');
+    check('record: spoken reply step', r8.steps.length === 1 && r8.steps[0].op === 'say' && r8.steps[0].text === 'All done now');
+    const badLaunch = planToSkillSteps('open C:\\temp\\evil.exe');
+    check('record: local executable launch is rejected', badLaunch.steps.length === 0 && !!badLaunch.error);
+    const bad = planToSkillSteps('lock the computer');
+    check('record: unsafe/unsupported action is rejected', bad.steps.length === 0 && !!bad.error);
+  }
+
+  /* Skill file import */
+  {
+    const good = JSON.stringify({
+      schema: 1,
+      id: 'save-invoice',
+      name: 'Save invoice',
+      phrases: ['save my invoice', 'finish the invoice'],
+      steps: [
+        { op: 'clickText', text: 'Save' },
+        { op: 'wait', ms: 500 },
+        { op: 'verifyText', text: 'Saved' },
+      ],
+    });
+    const parsed = parseSkillJson('Here is the skill:\n```json\n' + good + '\n```\nThanks!');
+    check('skill import: fenced JSON is accepted', parsed.ok && parsed.skill.id === 'save-invoice' && parsed.skill.steps.length === 3);
+    check(
+      'skill import: source is marked imported',
+      parsed.ok && parsed.skill.source === 'imported',
+    );
+    const alias = parseSkillJson('{"name":"Click alias","steps":[{"op":"click","text":"Save"}]}');
+    check('skill import: click alias becomes clickText', alias.ok && alias.skill.steps[0].op === 'clickText' && alias.skill.phrases.length === 1);
+    const badOp = parseSkillJson('{"name":"Bad","steps":[{"op":"runShell","cmd":"whoami"}]}');
+    check('skill import: unknown op is rejected', !badOp.ok && /unsupported/i.test(badOp.error));
+    const noSteps = parseSkillJson('{"name":"Empty","steps":[]}');
+    check('skill import: empty steps are rejected', !noSteps.ok);
+    const badUrl = parseSkillJson('{"name":"Bad URL","steps":[{"op":"openUrl","url":"file:///C:/Windows"}]}');
+    check('skill import: non-web URL is rejected', !badUrl.ok);
+    const badId = parseSkillJson('{"id":"../../evil","name":"Bad id","steps":[{"op":"wait","ms":10}]}');
+    check('skill import: unsafe id is sanitized', badId.ok && !badId.skill.id.includes('/') && !badId.skill.id.includes('..'));
+    const notJson = parseSkillJson('just some words, no skill here');
+    check('skill import: plain text is rejected', !notJson.ok);
+    const badLaunch = parseSkillJson('{"name":"Bad launch","steps":[{"op":"launch","target":"C:\\\\Windows\\\\System32\\\\calc.exe"}]}');
+    check('skill import: local executable launch target is rejected', !badLaunch.ok && /not allowed/i.test(badLaunch.error));
+    const badProto = parseSkillJson('{"name":"Bad proto","steps":[{"op":"launch","target":"javascript:alert(1)"}]}');
+    check('skill import: script URL launch target is rejected', !badProto.ok);
+    const goodLaunch = parseSkillJson('{"name":"Good launch","steps":[{"op":"launch","target":"notepad"},{"op":"openUrl","url":"https://example.com"}]}');
+    check('skill import: built-in app and https URL launch targets are accepted', goodLaunch.ok);
+    const badKeys = parseSkillJson('{"name":"Bad keys","steps":[{"op":"keys","keys":""}]}');
+    check('skill import: empty keys step is rejected', !badKeys.ok);
+    const badMs = parseSkillJson('{"name":"Bad wait","steps":[{"op":"wait","ms":-5}]}');
+    check('skill import: negative wait is rejected', !badMs.ok);
+  }
+
+  /* Freebuff template and draft */
+  {
+    const skill: Skill = {
+      schema: 1,
+      id: 'existing-skill',
+      name: 'Existing skill',
+      phrases: ['do existing'],
+      steps: [{ op: 'say', text: 'Done.' }],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      source: 'local',
+    };
+    const draft = makeDraft('print my report', [skill]);
+    draft.steps.push({ op: 'clickText', text: 'Save' }, { op: 'verifyText', text: 'Saved' });
+    const prompt = buildFreebuffPrompt(draft, [skill]);
+    check('template starts with the copy instruction', prompt.startsWith(COPY_INSTRUCTION));
+    check('template includes recorded steps', prompt.includes('Click text "Save"') && prompt.includes('Verify text "Saved"'));
+    check('template includes schema and allowed steps', prompt.includes('"schema": 1') && prompt.includes('"op":"verifyText"') && prompt.includes('"op":"clickText"'));
+    check('template lists existing skills', prompt.includes('existing-skill'));
+    check('template asks for one JSON code block', prompt.includes('```json'));
+    const saved = draftToSkill(draft);
+    check('draft becomes a local skill', saved.schema === 1 && saved.id === draft.id && saved.source === 'local' && saved.steps.length === 2);
+    check(
+      'default draft has a phrase and id',
+      !!draft.id && draft.phrases.length === 1 && draft.phrases[0] === 'print my report',
+    );
+    const extra = JSON.stringify({
+      schema: 1,
+      id: 'bad',
+      name: 'Bad',
+      phrases: ['bad'],
+      steps: [{ op: 'say', text: 'x' }, { op: 'type', text: 'y' }],
+    });
+    const parsedExtra = parseSkillJson(extra);
+    check('skill import: extra fields are tolerated', parsedExtra.ok && parsedExtra.skill.steps.length === 2);
+  }
 
   /* Stop, pause, quit phrases */
   check('stop', isStopPhrase('Stop.'));
@@ -178,6 +429,7 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('quit parachute', isQuitPhrase('quit parachute'));
   check('close is not quit', !isQuitPhrase('close'));
   check('step label', stepLabel({ kind: 'screen', action: 'click', query: 'save' }) === 'Clicking "save"');
+  check('step label verify', stepLabel({ kind: 'screen', action: 'verify', query: 'saved' }) === 'Verifying "saved"');
 
   /* Popup DOM checks */
   if (typeof document !== 'undefined') {
@@ -187,6 +439,7 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     check('DOM no text inputs (voice only)', document.querySelectorAll('input, textarea, [contenteditable="true"]').length === 0);
     check('DOM no video or screen feed', document.querySelectorAll('video, canvas, iframe').length === 0);
     check('DOM OCR indicator', !!document.querySelector('[data-pa="popup.reader"]'));
+    check('DOM teach stage attribute', (pop as HTMLElement | null)?.dataset.teach === 'idle');
   }
 
   let failed = 0;

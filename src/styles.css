@@ -169,6 +169,21 @@ body {
   background: radial-gradient(circle at 35% 30%, #ffb199, #ff5c39 55%, #b62d10);
 }
 
+.pa-orb.teaching {
+  background: radial-gradient(circle at 35% 30%, #d7c4ff, #8a5cff 55%, #5631c9);
+  animation: pa-pulse-violet 1.4s ease-in-out infinite;
+}
+
+@keyframes pa-pulse-violet {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(138, 92, 255, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(138, 92, 255, 0);
+  }
+}
+
 @keyframes pa-pulse {
   0% {
     box-shadow: 0 0 0 0 rgba(47, 107, 255, 0.55);
@@ -246,6 +261,49 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pa-pop-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pa-pop-acts button {
+  all: unset;
+  cursor: pointer;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+  color: rgba(242, 246, 255, 0.86);
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.pa-pop-acts button:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.pa-pop-acts button.is-primary {
+  background: #2f6bff;
+  color: #ffffff;
+}
+
+.pa-pop-acts button.is-primary:hover {
+  background: #467dff;
+}
+
+.pa-pop-acts button[data-pa='teach.stop'] {
+  margin-left: auto;
+  color: #ffc7b8;
 }
 
 .pa-pop-reply {

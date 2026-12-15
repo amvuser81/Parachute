@@ -1,10 +1,12 @@
 /* Parachute command planner: turns a spoken or heard phrase into a list of steps. */
 
-export type ScreenAction = 'describe' | 'text' | 'mark' | 'locate' | 'click' | 'doubleclick' | 'rightclick' | 'windows';
+import { matchSkill, skillToSteps, SKILL_CONFIDENCE, type Skill } from './skills';
+
+export type ScreenAction = 'describe' | 'text' | 'mark' | 'locate' | 'click' | 'doubleclick' | 'rightclick' | 'windows' | 'verify';
 
 export type Step =
   | { kind: 'say'; text: string }
-  | { kind: 'screen'; action: ScreenAction; query?: string; note?: string }
+  | { kind: 'screen'; action: ScreenAction; query?: string; note?: string; quick?: boolean }
   | { kind: 'native'; cmd: Record<string, unknown>; note?: string; done?: string }
   | { kind: 'pick' }
   | { kind: 'clickLast'; button: 'left' | 'right'; double: boolean }
@@ -13,12 +15,18 @@ export type Step =
 export interface Plan {
   title: string;
   steps: Step[];
+  confidence: number;
+  skillId?: string;
+  skillName?: string;
 }
 
 export interface PlanContext {
   hasPick?: boolean;
   lastHit?: { text: string; x: number; y: number } | null;
+  skills?: Skill[];
 }
+
+export const COMMAND_CONFIDENCE = 0.75;
 
 export const HELP_TEXT = [
   'Try saying:',
@@ -26,6 +34,7 @@ export const HELP_TEXT = [
   '• "show what you see" or "what windows are open"',
   '• "click Save", "double click Save", "right click Save"',
   '• "find Save", then "click it" or "click there"',
+  '• "verify text Saved" checks that text is on screen',
   '• "type Hello" or "press ctrl s"',
   '• "scroll down 3", "click at 600 400", "pick a point"',
   '• "open notepad", "open downloads", "open youtube"',
@@ -34,6 +43,8 @@ export const HELP_TEXT = [
   '• "volume up", "mute", "next track", "lock the computer"',
   '• "screenshot", "copy", "paste", "show the desktop"',
   '• "pause listening" / "start listening"',
+  '• "teach parachute a new task" teaches a task with Freebuff',
+  '• "what skills do i have" or "import skill"',
   '• "stop" cancels the current task. "quit parachute" closes the app.',
 ].join('\n');
 
@@ -308,7 +319,7 @@ function planSingle(input: string): Plan | null {
   const c = cmdText(pre);
   if (!c) return null;
 
-  const make = (steps: Step[]): Plan => ({ title: steps[0] ? steps[0].kind : 'plan', steps });
+  const make = (steps: Step[]): Plan => ({ title: steps[0] ? steps[0].kind : 'plan', steps, confidence: 1 });
   const screen = (action: ScreenAction, query?: string): Plan => make([{ kind: 'screen', action, query }]);
   const key = (keys: string, done: string): Plan =>
     make([{ kind: 'native', cmd: { op: 'keys', keys }, note: 'Pressing keys', done }]);
@@ -383,6 +394,15 @@ function planSingle(input: string): Plan | null {
     }
   }
 
+  // Wait for a number of seconds (useful in chains and taught skills).
+  {
+    const m = c.match(/^wait(?:\s+(?:for\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*(?:seconds?|secs?|s))?)?$/);
+    if (m) {
+      const n = countOf(m[1]) ?? 1;
+      return make([{ kind: 'wait', ms: Math.min(n, 60) * 1000 }]);
+    }
+  }
+
   /* ---------- Shortcuts on the normalized phrase ---------- */
 
   if (
@@ -449,6 +469,17 @@ function planSingle(input: string): Plan | null {
     )
   ) {
     return make([{ kind: 'pick' }]);
+  }
+
+  // Verify that some text is visible on screen (uses the same OCR confidence gate as clicks).
+  {
+    const m = c.match(
+      /^(?:verify|check)\s+(?:for\s+)?(?:the\s+)?(?:text\s+)?(.+?)(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?(?:screen|display))?$/,
+    );
+    if (m) {
+      const q = targetFrom(m[1]);
+      if (q) return screen('verify', q);
+    }
   }
 
   /* ---------- Editing shortcuts ---------- */
@@ -774,9 +805,34 @@ function splitChain(pre: string): string[] {
     .filter(Boolean);
 }
 
-export function buildPlan(raw: string, _ctx?: PlanContext): Plan | null {
+export interface PlanResult {
+  plan: Plan | null;
+  confidence: number;
+  reason: string;
+}
+
+/* Planner entry point with an internal confidence score used before a task starts. */
+export function planCommand(raw: string, ctx?: PlanContext): PlanResult {
   const pre = stripLead(raw);
-  if (!pre) return null;
+  if (!pre) return { plan: null, confidence: 0, reason: 'empty command' };
+
+  const sm = matchSkill(pre, ctx?.skills);
+  const fromSkill = (m: NonNullable<typeof sm>): PlanResult => {
+    const steps = skillToSteps(m.skill);
+    const plan: Plan = {
+      title: 'skill',
+      steps,
+      confidence: m.confidence,
+      skillId: m.skill.id,
+      skillName: m.skill.name,
+    };
+    return { plan, confidence: m.confidence, reason: `skill "${m.skill.name}" matched "${m.phrase}"` };
+  };
+
+  // An exact taught phrase wins. Partial or fuzzy skill matches never take over a
+  // built-in command: "save" stays Ctrl+S even if a skill is called "save my invoice".
+  if (sm && sm.confidence >= SKILL_CONFIDENCE && sm.confidence >= 0.999) return fromSkill(sm);
+
   const parts = splitChain(pre);
   if (parts.length > 1) {
     const steps: Step[] = [];
@@ -789,17 +845,47 @@ export function buildPlan(raw: string, _ctx?: PlanContext): Plan | null {
       }
       if (steps.length) {
         const prev = steps[steps.length - 1];
-        const gap = prev.kind === 'native' && prev.cmd.op === 'launch' ? 900 : 260;
+        // A quick screen locate already holds its highlight; keep only a short gap before the click.
+        const gap =
+          prev.kind === 'native' && prev.cmd.op === 'launch'
+            ? 450
+            : prev.kind === 'screen' && prev.action === 'locate'
+              ? 140
+              : 260;
         steps.push({ kind: 'wait', ms: gap });
       }
       steps.push(...p.steps);
     }
     if (ok && steps.length) {
       while (steps.length && steps[steps.length - 1].kind === 'wait') steps.pop();
-      return { title: steps[0].kind, steps };
+      // "find Save then click it": do not hold the circle on screen for two seconds mid-chain.
+      for (let i = 0; i < steps.length - 2; i++) {
+        const a = steps[i];
+        const b = steps[i + 1];
+        const c = steps[i + 2];
+        if (a.kind === 'screen' && a.action === 'locate' && b.kind === 'wait' && c.kind === 'clickLast') {
+          steps[i] = { ...a, quick: true };
+        }
+      }
+      return { plan: { title: steps[0].kind, steps, confidence: 1 }, confidence: 1, reason: 'built-in chained command' };
     }
   }
-  return planSingle(pre);
+
+  const single = planSingle(pre);
+  if (single) return { plan: single, confidence: 1, reason: 'built-in command' };
+
+  if (sm && sm.confidence >= SKILL_CONFIDENCE) return fromSkill(sm);
+
+  const nearest = sm ? Math.min(sm.confidence, SKILL_CONFIDENCE - 0.01) : 0;
+  return {
+    plan: null,
+    confidence: nearest,
+    reason: sm ? `closest skill match "${sm.skill.name}" was below confidence threshold` : 'no command pattern matched',
+  };
+}
+
+export function buildPlan(raw: string, ctx?: PlanContext): Plan | null {
+  return planCommand(raw, ctx).plan;
 }
 
 /* ---------------- Step labels for the popup ---------------- */
@@ -833,6 +919,8 @@ export function stepLabel(step: Step): string {
           return 'Checking open windows';
         case 'locate':
           return `Finding ${q}`;
+        case 'verify':
+          return `Verifying ${q}`;
         case 'click':
           return `Clicking ${q}`;
         case 'doubleclick':

@@ -1,21 +1,433 @@
-const { app, BrowserWindow, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const isDev = process.env.PA_DEV === '1';
 const DEV_URL = process.env.PA_DEV_URL || 'http://127.0.0.1:5173';
 const SMOKE = process.argv.includes('--smoke');
 if (SMOKE) process.env.PA_SMOKE = '1';
 const SCRIPTS_DIR = path.join(app.getPath('userData'), 'scripts');
+const SKILLS_DIR = path.join(app.getPath('userData'), 'skills');
+const LOG_DIR = path.join(app.getPath('userData'), 'logs');
+const LOG_PATH = path.join(LOG_DIR, 'parachute.log');
+const ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const POPUP_W = 400;
 const POPUP_H = 216;
+const FREEBUFF_REF_URL =
+  'https://freebuff.com/?ref=ref-a2003921-d867-4925-8cb8-aa6253500891&via=rewards_link';
+const ALLOWED_SKILL_OPS = new Set([
+  'launch',
+  'focus',
+  'clickText',
+  'clickPoint',
+  'type',
+  'keys',
+  'scroll',
+  'wait',
+  'openUrl',
+  'verifyText',
+  'say',
+]);
+const MAX_SKILL_FILE_BYTES = 300 * 1024;
+const MAX_SKILL_JSON_CHARS = 300000;
+const SAFE_LAUNCH_TARGETS = new Set([
+  'notepad', 'notes', 'calculator', 'calc', 'paint', 'explorer', 'file explorer', 'files',
+  'edge', 'microsoft edge', 'chrome', 'google chrome', 'browser', 'firefox', 'settings',
+  'terminal', 'powershell', 'cmd', 'command prompt', 'task manager', 'snipping tool',
+  'store', 'microsoft store', 'camera', 'photos', 'clock', 'calendar', 'mail', 'spotify',
+  'whatsapp', 'word', 'excel', 'powerpoint', 'outlook', 'onenote', 'discord', 'steam',
+  'teams', 'xbox', 'control panel', 'device manager', 'visual studio code', 'vscode', 'registry editor',
+  'notepad.exe', 'calc.exe', 'mspaint.exe', 'explorer.exe', 'msedge.exe', 'chrome.exe',
+  'firefox.exe', 'wt.exe', 'powershell.exe', 'cmd.exe', 'taskmgr.exe', 'snippingtool.exe',
+  'winword.exe', 'excel.exe', 'powerpnt.exe', 'outlook.exe', 'onenote.exe', 'control.exe',
+  'devmgmt.msc', 'code.cmd', 'regedt32.exe',
+  'youtube', 'google', 'gmail', 'github', 'reddit', 'netflix', 'amazon', 'wikipedia',
+  'twitter', 'x', 'facebook', 'instagram', 'maps', 'google maps', 'linkedin', 'twitch', 'weather',
+  'downloads', 'documents', 'desktop', 'pictures', 'music', 'videos', 'home', 'user folder',
+  'recycle bin', 'recycle',
+]);
+const SAFE_LAUNCH_PROTOCOLS = [
+  'ms-settings:', 'ms-windows-store:', 'ms-photos:', 'ms-clock:', 'outlookcal:', 'outlookmail:',
+  'spotify:', 'whatsapp:', 'discord:', 'msteams:', 'xbox:', 'steam://open/main', 'microsoft.windows.camera:',
+];
+
+function isSafeLaunchTarget(raw) {
+  const t = String(raw || '').trim().toLowerCase();
+  if (!t || t.length > 300) return false;
+  if (/^https?:\/\/[^\s]+$/i.test(t)) return true;
+  if (SAFE_LAUNCH_PROTOCOLS.some((p) => t.startsWith(p))) return true;
+  return SAFE_LAUNCH_TARGETS.has(t);
+}
 
 let mainWindow = null;
 let overlayWin = null;
 let overlayReady = false;
 let pendingOverlay = null;
 let pendingPick = null;
+let teachOverlayActive = false;
+let pendingTeachOverlay = null;
+let teachWin = null;
+let teachWinReady = false;
+let latestTeachState = null;
+let teachClosingByApp = false;
+let isQuitting = false;
+let tray = null;
+let trayPaused = false;
+let lastExternalUrl = null;
+let freebuffProbeChecks = 0;
+let freebuffDetectedLogged = false;
+
+/* ---------------- Local log (error tracking) ---------------- */
+
+function paLog(msg) {
+  const line = `[${new Date().toISOString()}] ${String(msg).replace(/\r?\n/g, ' ').slice(0, 1800)}\n`;
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    if (fs.existsSync(LOG_PATH) && fs.statSync(LOG_PATH).size > 512 * 1024) {
+      try {
+        fs.copyFileSync(LOG_PATH, LOG_PATH + '.old');
+      } catch (_err) {
+        /* ignore */
+      }
+      fs.writeFileSync(LOG_PATH, '');
+    }
+    fs.appendFileSync(LOG_PATH, line);
+  } catch (_err) {
+    /* logging must never break the app */
+  }
+  try {
+    console.log('[parachute] ' + line.trim());
+  } catch (_err) {
+    /* ignore */
+  }
+}
+
+ipcMain.on('app:log', (_event, msg) => {
+  if (typeof msg === 'string' && msg.trim()) paLog('[app] ' + msg.trim());
+});
+
+/* ---------------- Skills (stored locally as JSON files) ---------------- */
+
+function validateSkillStep(s, index) {
+  const n = index + 1;
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return `Step ${n} is not an object.`;
+  const op = typeof s.op === 'string' ? s.op : '';
+  if (!op || !ALLOWED_SKILL_OPS.has(op)) {
+    return `Step ${n} has an unsupported "op": "${String(s.op)}". Allowed ops: ${[...ALLOWED_SKILL_OPS].join(', ')}.`;
+  }
+  const text = (v) => (typeof v === 'string' ? v.trim() : '');
+  if (op === 'launch') {
+    const target = text(s.target);
+    if (!target || target.length > 300) return `Step ${n} (launch) needs "target" (app, folder, site name or URL).`;
+    if (!isSafeLaunchTarget(target)) {
+      return `Step ${n} (launch) target "${target}" is not allowed. Use a built-in app name, folder, site name, or an http(s) URL. Local paths and other programs are not allowed in skills.`;
+    }
+  } else if (op === 'focus') {
+    const target = text(s.target);
+    if (!target || target.length > 300) return `Step ${n} (focus) needs "target" (window title or app name).`;
+  } else if (op === 'clickText') {
+    const t = text(s.text);
+    if (!t || t.length > 120) return `Step ${n} (clickText) needs "text" (120 characters max).`;
+    if (s.button !== undefined && s.button !== 'left' && s.button !== 'right') return `Step ${n} (clickText) "button" must be left or right.`;
+    if (s.double !== undefined && typeof s.double !== 'boolean') return `Step ${n} (clickText) "double" must be true or false.`;
+  } else if (op === 'clickPoint') {
+    const okInt = (v, max) => typeof v === 'number' && Number.isFinite(v) && Math.round(v) === v && v >= 0 && v <= max;
+    if (!okInt(s.x, 20000) || !okInt(s.y, 20000)) return `Step ${n} (clickPoint) needs numeric "x" and "y" screen pixels.`;
+    if (s.button !== undefined && s.button !== 'left' && s.button !== 'right') return `Step ${n} (clickPoint) "button" must be left or right.`;
+    if (s.double !== undefined && typeof s.double !== 'boolean') return `Step ${n} (clickPoint) "double" must be true or false.`;
+  } else if (op === 'type') {
+    if (typeof s.text !== 'string' || !s.text.trim() || s.text.length > 4000) return `Step ${n} (type) needs non-empty "text" (4000 characters max).`;
+  } else if (op === 'keys') {
+    if (typeof s.keys !== 'string' || !s.keys || s.keys.length > 200 || /[\x00-\x1F\x7F-\uFFFF]/.test(s.keys)) {
+      return `Step ${n} (keys) needs a printable key string, for example "^s" or "{ENTER}".`;
+    }
+  } else if (op === 'scroll') {
+    if (s.delta !== -120 && s.delta !== 120) return `Step ${n} (scroll) "delta" must be -120 or 120.`;
+    if (!Number.isInteger(s.amount) || s.amount < 1 || s.amount > 50) return `Step ${n} (scroll) needs "amount" from 1 to 50.`;
+    if (s.horizontal !== undefined && typeof s.horizontal !== 'boolean') return `Step ${n} (scroll) "horizontal" must be true or false.`;
+  } else if (op === 'wait') {
+    if (!Number.isInteger(s.ms) || s.ms < 0 || s.ms > 60000) return `Step ${n} (wait) needs "ms" from 0 to 60000.`;
+  } else if (op === 'openUrl') {
+    if (typeof s.url !== 'string' || s.url.length > 500 || !/^https?:\/\/\S+$/i.test(s.url)) return `Step ${n} (openUrl) needs an http:// or https:// URL.`;
+  } else if (op === 'verifyText') {
+    const t = text(s.text);
+    if (!t || t.length > 120) return `Step ${n} (verifyText) needs "text" (120 characters max).`;
+  } else if (op === 'say') {
+    const t = text(s.text);
+    if (!t || t.length > 300) return `Step ${n} (say) needs non-empty "text" (300 characters max).`;
+  }
+  return null;
+}
+
+function validateSkillShape(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return 'A skill must be a JSON object.';
+  if (Number(o.schema) !== 1) return 'Unsupported skill schema. Parachute reads schema 1.';
+  if (typeof o.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(o.id)) return 'The skill id is missing or invalid.';
+  if (typeof o.name !== 'string' || !o.name.trim() || o.name.length > 80) return 'The skill needs a name (80 characters max).';
+  if (!Array.isArray(o.phrases) || !o.phrases.length || o.phrases.length > 12) return 'The skill needs 1 to 12 voice phrases.';
+  if (o.phrases.some((p) => typeof p !== 'string' || !p.trim() || p.length > 120)) return 'Each voice phrase must be text of 120 characters or fewer.';
+  if (!Array.isArray(o.steps) || !o.steps.length || o.steps.length > 80) return 'The skill needs 1 to 80 steps.';
+  for (let i = 0; i < o.steps.length; i++) {
+    const err = validateSkillStep(o.steps[i], i);
+    if (err) return err;
+  }
+  if (JSON.stringify(o).length > MAX_SKILL_JSON_CHARS) return 'The skill file is too large (300 KB max).';
+  const pretty = JSON.stringify(o, null, 2);
+  if (Buffer.byteLength(pretty, 'utf8') > MAX_SKILL_FILE_BYTES) return 'The skill file is too large (300 KB max).';
+  return null;
+}
+
+function listSkillsFromDisk() {
+  const skills = [];
+  try {
+    fs.mkdirSync(SKILLS_DIR, { recursive: true });
+    const files = fs.readdirSync(SKILLS_DIR).filter((f) => f.toLowerCase().endsWith('.json'));
+    for (const f of files.slice(0, 250)) {
+      try {
+        const raw = fs.readFileSync(path.join(SKILLS_DIR, f), 'utf8');
+        if (raw.length > MAX_SKILL_FILE_BYTES) {
+          paLog(`skills: skipped file ${f}: too large`);
+          continue;
+        }
+        const s = JSON.parse(raw);
+        if (!validateSkillShape(s)) skills.push(s);
+        else paLog(`skills: skipped invalid file ${f}: ${validateSkillShape(s)}`);
+      } catch (err) {
+        paLog(`skills: could not read ${f}: ${err && err.message ? err.message : String(err)}`);
+      }
+    }
+  } catch (err) {
+    paLog(`skills: could not list skills: ${err && err.message ? err.message : String(err)}`);
+  }
+  skills.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  return skills;
+}
+
+function saveSkillToDisk(skill) {
+  const err = validateSkillShape(skill);
+  if (err) return { ok: false, error: err };
+  try {
+    fs.mkdirSync(SKILLS_DIR, { recursive: true });
+    const clean = { ...skill, schema: 1, updatedAt: new Date().toISOString() };
+    const file = path.join(SKILLS_DIR, clean.id + '.json');
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), 'utf8');
+    try {
+      fs.renameSync(tmp, file);
+    } catch (_err) {
+      fs.copyFileSync(tmp, file);
+      fs.rmSync(tmp, { force: true });
+    }
+    paLog(`skills: saved "${clean.name}" id=${clean.id} steps=${clean.steps.length} source=${clean.source || 'unknown'}`);
+    return { ok: true, skill: clean };
+  } catch (e) {
+    const msg = e && e.message ? e.message : String(e);
+    paLog(`skills: save failed: ${msg}`);
+    return { ok: false, error: `Could not save the skill: ${msg}` };
+  }
+}
+
+ipcMain.handle('skills:list', () => ({ ok: true, skills: listSkillsFromDisk(), dir: SKILLS_DIR }));
+
+ipcMain.handle('skills:save', (_event, skill) => saveSkillToDisk(skill));
+
+ipcMain.handle('skills:import-dialog', async () => {
+  const parent = teachWin && !teachWin.isDestroyed() ? teachWin : mainWindow;
+  try {
+    const picked = await dialog.showOpenDialog(parent, {
+      title: 'Import a Parachute skill',
+      properties: ['openFile'],
+      filters: [{ name: 'Parachute skill', extensions: ['json'] }],
+    });
+    if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) return { ok: false, cancelled: true };
+    const file = picked.filePaths[0];
+    const stat = fs.statSync(file);
+    if (stat.size > MAX_SKILL_FILE_BYTES) return { ok: false, error: 'That file is too large. Skill files must be under 300 KB.' };
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    paLog(`skills: import file selected ${path.basename(file)} (${stat.size} bytes)`);
+    return { ok: true, text, path: file };
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    paLog(`skills: import dialog failed: ${msg}`);
+    return { ok: false, error: msg };
+  }
+});
+
+ipcMain.handle('skills:open-folder', async () => {
+  try {
+    fs.mkdirSync(SKILLS_DIR, { recursive: true });
+    const err = await shell.openPath(SKILLS_DIR);
+    return err ? { ok: false, error: err } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+/* ---------------- Freebuff wait probe ---------------- */
+
+function freebuffRunning() {
+  try {
+    const out = execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 2500,
+    });
+    const lines = out.split(/\r?\n/);
+    for (const line of lines) {
+      const m = line.match(/^"([^"]+)"/);
+      if (m && /freebuff/i.test(m[1]) && !/uninstall/i.test(m[1])) return m[1];
+    }
+    return null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function freebuffInstalled() {
+  const la = process.env.LOCALAPPDATA || '';
+  const ad = process.env.APPDATA || '';
+  const pf = process.env.ProgramFiles || '';
+  const pf86 = process.env['ProgramFiles(x86)'] || '';
+  const candidates = [];
+  const exeNames = ['Freebuff.exe', 'freebuff.exe'];
+  const roots = [];
+  if (la) roots.push(path.join(la, 'Programs'));
+  try {
+    if (la) {
+      for (const entry of fs.readdirSync(path.join(la, 'Programs'), { withFileTypes: true })) {
+        if (entry.isDirectory() && /freebuff/i.test(entry.name)) roots.push(path.join(la, 'Programs', entry.name));
+      }
+    }
+  } catch (_err) {
+    /* ignore */
+  }
+  if (la) roots.push(path.join(la, 'Freebuff'), path.join(la, 'Programs', 'Freebuff'));
+  if (ad) roots.push(path.join(ad, 'Freebuff'));
+  if (pf) roots.push(path.join(pf, 'Freebuff'));
+  if (pf86) roots.push(path.join(pf86, 'Freebuff'));
+  const seen = new Set();
+  for (const root of roots) {
+    if (seen.has(root)) continue;
+    seen.add(root);
+    for (const exe of exeNames) candidates.push(path.join(root, exe));
+    try {
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (entry.isFile() && /freebuff.*\.exe$/i.test(entry.name) && !/uninstall/i.test(entry.name)) {
+          candidates.push(path.join(root, entry.name));
+        }
+      }
+    } catch (_err) {
+      /* folder missing */
+    }
+  }
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+    } catch (_err) {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+function freebuffDownloadInfo() {
+  let downloading = false;
+  let downloaded = null;
+  try {
+    const dir = app.getPath('downloads');
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/freebuff/i.test(entry.name)) continue;
+      if (/\.(crdownload|part|tmp)$/i.test(entry.name)) downloading = true;
+      else if (/\.(exe|msi)$/i.test(entry.name)) downloaded = entry.name;
+    }
+  } catch (err) {
+    return { downloading: false, downloaded: null, error: err && err.message ? err.message : String(err) };
+  }
+  return { downloading, downloaded, error: null };
+}
+
+ipcMain.handle('freebuff:open', () => openExternalLogged(FREEBUFF_REF_URL));
+
+ipcMain.handle('freebuff:probe', () => {
+  freebuffProbeChecks++;
+  const checks = freebuffProbeChecks;
+  const testMode = process.env.PA_TEST_FREEBUFF || '';
+  let result;
+  if (testMode === 'missing') {
+    result = { ok: true, found: false, evidence: null, downloading: false, checks, error: null, simulated: true };
+  } else if (testMode === 'found') {
+    result = {
+      ok: true,
+      found: true,
+      evidence: 'running',
+      detail: 'Simulated Freebuff window',
+      downloading: false,
+      checks,
+      error: null,
+      simulated: true,
+    };
+  } else if (testMode === 'delay2') {
+    if (checks < 3) {
+      result = { ok: true, found: false, evidence: null, downloading: false, checks, error: null, simulated: true };
+    } else {
+      result = {
+        ok: true,
+        found: true,
+        evidence: 'running',
+        detail: 'Simulated Freebuff window',
+        downloading: false,
+        checks,
+        error: null,
+        simulated: true,
+      };
+    }
+  } else {
+    const errors = [];
+    let proc = null;
+    try {
+      proc = freebuffRunning();
+    } catch (err) {
+      errors.push('process: ' + (err && err.message ? err.message : String(err)));
+    }
+    let exe = null;
+    try {
+      exe = freebuffInstalled();
+    } catch (err) {
+      errors.push('install: ' + (err && err.message ? err.message : String(err)));
+    }
+    let dl = { downloading: false, downloaded: null, error: null };
+    try {
+      dl = freebuffDownloadInfo();
+      if (dl.error) errors.push('downloads: ' + dl.error);
+    } catch (err) {
+      errors.push('downloads: ' + (err && err.message ? err.message : String(err)));
+    }
+    if (proc) {
+      result = { ok: true, found: true, evidence: 'running', detail: `${proc} is running`, downloading: false, checks, error: null };
+    } else if (exe) {
+      result = { ok: true, found: true, evidence: 'installed', detail: exe, downloading: false, checks, error: null };
+    } else if (dl.downloaded) {
+      result = { ok: true, found: true, evidence: 'downloaded', detail: dl.downloaded, downloading: false, checks, error: null };
+    } else if (dl.downloading) {
+      result = { ok: true, found: false, evidence: null, detail: 'Freebuff download in progress', downloading: true, checks, error: null };
+    } else {
+      result = {
+        ok: errors.length < 3,
+        found: false,
+        evidence: null,
+        downloading: false,
+        checks,
+        error: errors.length ? errors.join('; ') : null,
+      };
+    }
+  }
+  if (result.found && !freebuffDetectedLogged) {
+    freebuffDetectedLogged = true;
+    paLog(`freebuff: detected via ${result.evidence}${result.detail ? ` (${result.detail})` : ''} on check ${checks}`);
+  }
+  return result;
+});
 
 /* ---------------- Helpers ---------------- */
 
@@ -26,7 +438,7 @@ function copyScripts() {
       fs.copyFileSync(path.join(__dirname, 'scripts', name), path.join(SCRIPTS_DIR, name));
     }
   } catch (err) {
-    console.error('[parachute] could not copy scripts:', err.message);
+    paLog(`could not copy scripts: ${err.message}`);
   }
 }
 
@@ -69,6 +481,7 @@ function startInput() {
     inputProc = null;
     for (const [, done] of pendingInput) done({ ok: false, error: 'Input helper stopped' });
     pendingInput.clear();
+    paLog('input helper exited');
   });
 }
 
@@ -99,7 +512,11 @@ let speechError = null;
 
 function sendSpeechEvent(ev) {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send('speech:event', ev);
+    try {
+      mainWindow.webContents.send('speech:event', ev);
+    } catch (_err) {
+      /* window is closing */
+    }
   }
 }
 
@@ -123,6 +540,7 @@ function startSpeech() {
     speechState = 'error';
     speechError = err && err.message ? err.message : 'The voice helper could not start.';
     sendSpeechEvent({ type: 'error', message: speechError });
+    paLog(`voice helper start failed: ${speechError}`);
     return { ok: false, error: speechError };
   }
   speechProc = proc;
@@ -147,6 +565,7 @@ function startSpeech() {
       } else if (msg.type === 'error') {
         speechState = 'error';
         speechError = msg.message || 'Windows speech recognition failed.';
+        paLog(`voice helper error: ${speechError}`);
       }
       sendSpeechEvent(msg);
     }
@@ -157,14 +576,17 @@ function startSpeech() {
     speechProc = null;
     speechState = 'error';
     speechError = err && err.message ? err.message : 'The voice helper failed.';
+    paLog(`voice helper failed: ${speechError}`);
     sendSpeechEvent({ type: 'error', message: speechError });
   });
   proc.on('exit', () => {
     if (speechProc !== proc) return;
     speechProc = null;
+    if (isQuitting) return;
     if (speechState !== 'error') {
       speechState = 'error';
       speechError = 'The voice helper stopped. Click Retry.';
+      paLog('voice helper exited unexpectedly');
       sendSpeechEvent({ type: 'error', message: speechError });
     }
   });
@@ -200,7 +622,11 @@ function readerStatus() {
 
 function pushReaderStatus() {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send('reader:event', readerStatus());
+    try {
+      mainWindow.webContents.send('reader:event', readerStatus());
+    } catch (_err) {
+      /* window is closing */
+    }
   }
 }
 
@@ -243,7 +669,9 @@ function startReader() {
       windowsHide: true,
     });
   } catch (err) {
-    setReaderState('error', err && err.message ? err.message : 'The screen reader could not start.');
+    const msg = err && err.message ? err.message : 'The screen reader could not start.';
+    paLog(`screen reader start failed: ${msg}`);
+    setReaderState('error', msg);
     return;
   }
   readerProc = proc;
@@ -265,9 +693,11 @@ function startReader() {
       if (msg.type === 'ready') {
         readerWarmMs = msg.ms || 0;
         setReaderState('ready');
+        paLog(`screen reader ready in ${readerWarmMs} ms`);
         continue;
       }
       if (msg.type === 'error') {
+        paLog(`screen reader error: ${msg.message || 'unknown error'}`);
         setReaderState('error', msg.message || 'Windows OCR is not available.');
         continue;
       }
@@ -282,14 +712,17 @@ function startReader() {
   proc.on('error', (err) => {
     if (readerProc !== proc) return;
     readerProc = null;
-    setReaderState('error', err && err.message ? err.message : 'The screen reader failed.');
-    for (const [, job] of pendingReader) job({ ok: false, error: 'The screen reader failed.' });
+    const msg = err && err.message ? err.message : 'The screen reader failed.';
+    paLog(`screen reader failed: ${msg}`);
+    setReaderState('error', msg);
+    for (const [, job] of pendingReader) job({ ok: false, error: msg });
     pendingReader.clear();
   });
   proc.on('exit', () => {
     if (readerProc !== proc) return;
     readerProc = null;
     const err = readerError || 'The screen reader stopped.';
+    paLog('screen reader exited');
     for (const [, job] of pendingReader) job({ ok: false, error: err });
     pendingReader.clear();
     if (readerState !== 'error') setReaderState('error', err);
@@ -323,7 +756,8 @@ function readScreen(options) {
         };
       }
     }
-    if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) overlayWin.hide();
+    // Keep the teach overlay visible while it reads the screen for a recorded click.
+    if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !teachOverlayActive) overlayWin.hide();
     const id = ++readerSeq;
     const started = Date.now();
     const timer = setTimeout(() => {
@@ -383,10 +817,16 @@ function ensureOverlay() {
       overlayWin.webContents.send('overlay:render', pendingOverlay);
       pendingOverlay = null;
     }
+    if (pendingTeachOverlay) {
+      overlayWin.webContents.send('overlay:teachstate', pendingTeachOverlay);
+      pendingTeachOverlay = null;
+    }
   });
   overlayWin.on('closed', () => {
     overlayWin = null;
     overlayReady = false;
+    teachOverlayActive = false;
+    pendingTeachOverlay = null;
     if (pendingPick) {
       const p = pendingPick;
       pendingPick = null;
@@ -405,6 +845,7 @@ function showOverlay() {
 }
 
 function drawOverlay(items) {
+  if (teachOverlayActive) return;
   const win = ensureOverlay();
   if (!overlayReady) {
     pendingOverlay = items;
@@ -421,13 +862,208 @@ function endPick() {
     pendingPick = null;
     done({ ok: false, cancelled: true });
   }
-  if (overlayWin && !overlayWin.isDestroyed()) {
+  if (overlayWin && !overlayWin.isDestroyed() && !teachOverlayActive) {
     overlayWin.setIgnoreMouseEvents(true, { forward: true });
     overlayWin.setFocusable(false);
     overlayWin.webContents.send('overlay:pickmode', false);
     overlayWin.hide();
   }
   return { ok: true };
+}
+
+function setTeachOverlay(state) {
+  const active = !!(state && state.active);
+  if (!active) {
+    teachOverlayActive = false;
+    pendingTeachOverlay = null;
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      if (overlayReady) overlayWin.webContents.send('overlay:teachstate', { active: false });
+      overlayWin.setIgnoreMouseEvents(true, { forward: true });
+      overlayWin.setFocusable(false);
+      overlayWin.hide();
+    }
+    return;
+  }
+  if (pendingPick) {
+    const p = pendingPick;
+    pendingPick = null;
+    p({ ok: false, cancelled: true });
+  }
+  teachOverlayActive = true;
+  const win = ensureOverlay();
+  win.setIgnoreMouseEvents(false);
+  win.setFocusable(true);
+  win.show();
+  win.focus();
+  if (overlayReady) win.webContents.send('overlay:teachstate', state);
+  else pendingTeachOverlay = state;
+}
+
+/* ---------------- Teach window ---------------- */
+
+function sendMain(channel, data) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+    try {
+      mainWindow.webContents.send(channel, data);
+    } catch (_err) {
+      /* window is closing */
+    }
+  }
+}
+
+function ensureTeachWindow() {
+  if (teachWin && !teachWin.isDestroyed()) return teachWin;
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const w = Math.min(840, Math.max(660, wa.width - 80));
+  const h = Math.min(860, Math.max(600, wa.height - 80));
+  teachWin = new BrowserWindow({
+    width: w,
+    height: h,
+    x: Math.round(wa.x + (wa.width - w) / 2),
+    y: Math.round(wa.y + (wa.height - h) / 2),
+    minWidth: 640,
+    minHeight: 560,
+    frame: false,
+    backgroundColor: '#0b1120',
+    title: 'Teach Parachute with Freebuff',
+    icon: ICON_PATH,
+    show: false,
+    skipTaskbar: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  teachWin.setMenuBarVisibility(false);
+  teachWinReady = false;
+  teachWin.webContents.on('did-finish-load', () => {
+    teachWinReady = true;
+    if (latestTeachState && teachWin && !teachWin.isDestroyed()) {
+      teachWin.webContents.send('teach:state', latestTeachState);
+    }
+  });
+  teachWin.on('close', (e) => {
+    if (isQuitting || teachClosingByApp) return;
+    e.preventDefault();
+    sendMain('teach:event', { type: 'window-closed' });
+  });
+  teachWin.on('closed', () => {
+    teachWin = null;
+    teachWinReady = false;
+    teachClosingByApp = false;
+  });
+  if (isDev) teachWin.loadURL(`${DEV_URL}/teach.html`);
+  else teachWin.loadFile(path.join(__dirname, '..', 'dist', 'teach.html'));
+  return teachWin;
+}
+
+function showTeachWindow() {
+  const win = ensureTeachWindow();
+  const reveal = () => {
+    if (!win.isDestroyed()) {
+      win.show();
+      win.focus();
+    }
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once('did-finish-load', () => {
+      if (latestTeachState && !win.isDestroyed()) win.webContents.send('teach:state', latestTeachState);
+      setTimeout(reveal, 30);
+    });
+  } else {
+    if (latestTeachState && teachWinReady && !win.isDestroyed()) win.webContents.send('teach:state', latestTeachState);
+    reveal();
+  }
+  return { ok: true };
+}
+
+function closeTeachWindow() {
+  if (!teachWin || teachWin.isDestroyed()) return { ok: true };
+  teachClosingByApp = true;
+  try {
+    teachWin.close();
+  } catch (_err) {
+    teachWin = null;
+    teachWinReady = false;
+    teachClosingByApp = false;
+  }
+  return { ok: true };
+}
+
+/* ---------------- Tray icon ---------------- */
+
+function showPopupFromTray() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  const wa = screen.getPrimaryDisplay().workArea;
+  const b = mainWindow.getBounds();
+  const offscreen =
+    b.x + b.width < wa.x + 60 || b.y + b.height < wa.y + 60 || b.x > wa.x + wa.width - 60 || b.y > wa.y + wa.height - 60;
+  if (offscreen) {
+    mainWindow.setPosition(Math.round(wa.x + wa.width - POPUP_W - 16), Math.round(wa.y + wa.height - POPUP_H - 16));
+  }
+  mainWindow.showInactive();
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    { label: 'Show Parachute', click: () => showPopupFromTray() },
+    { label: 'Teach Parachute new tasks with Freebuff', click: () => sendMain('tray:event', { type: 'teach' }) },
+    {
+      label: trayPaused ? 'Resume listening' : 'Pause listening',
+      click: () => sendMain('tray:event', { type: 'toggle-pause' }),
+    },
+    { type: 'separator' },
+    { label: 'Quit Parachute', click: () => app.quit() },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  if (tray) return;
+  try {
+    let image = nativeImage.createFromPath(ICON_PATH);
+    if (image.isEmpty()) {
+      image = nativeImage.createFromPath(path.join(__dirname, '..', 'build', 'icon.png'));
+    }
+    if (!image.isEmpty()) image = image.resize({ width: 32, height: 32 });
+    tray = new Tray(image);
+    tray.setToolTip('Parachute — voice control');
+    rebuildTrayMenu();
+    tray.on('click', () => showPopupFromTray());
+    tray.on('double-click', () => showPopupFromTray());
+    paLog('tray icon created');
+  } catch (err) {
+    tray = null;
+    paLog(`tray icon failed: ${err && err.message ? err.message : String(err)}`);
+  }
+}
+
+/* ---------------- External links ---------------- */
+
+async function openExternalLogged(url) {
+  lastExternalUrl = url;
+  if (process.env.PA_TEST_EXTERNAL === '1') {
+    console.log('PARACHUTE_EXTERNAL_BLOCKED ' + url);
+    paLog(`external blocked by test flag: ${url}`);
+    return { ok: true, url, opened: false, blocked: true };
+  }
+  try {
+    await shell.openExternal(url);
+    paLog(`external opened: ${url}`);
+    return { ok: true, url, opened: true };
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    paLog(`external open failed: ${msg}`);
+    return { ok: false, url, opened: false, error: msg };
+  }
 }
 
 /* ---------------- IPC ---------------- */
@@ -451,8 +1087,7 @@ ipcMain.handle('native:screen', () => {
 ipcMain.handle('shell:open', (_event, url) => {
   if (typeof url !== 'string') return { ok: false };
   if (!/^(https?:\/\/|ms-settings:)/i.test(url)) return { ok: false };
-  shell.openExternal(url);
-  return { ok: true };
+  return openExternalLogged(url);
 });
 
 ipcMain.on('app:quit', () => app.quit());
@@ -465,9 +1100,9 @@ ipcMain.on('window:move', (_event, pos) => {
   mainWindow.setPosition(x, y);
 });
 
-ipcMain.handle('overlay:show', () => showOverlay());
+ipcMain.handle('overlay:show', () => (teachOverlayActive ? { ok: true } : showOverlay()));
 ipcMain.handle('overlay:hide', () => {
-  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
+  if (!teachOverlayActive && overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
   return { ok: true };
 });
 ipcMain.on('overlay:draw', (_event, items) => drawOverlay(items));
@@ -522,6 +1157,23 @@ ipcMain.on('overlay:picked', (_event, payload) => {
   }
 });
 
+/* Teach overlay (screen capture for recording a workflow) */
+ipcMain.on('overlay:teachstate', (_event, state) => setTeachOverlay(state));
+ipcMain.on('overlay:teachclick', (_event, payload) => {
+  if (!teachOverlayActive || !payload) return;
+  const scale = screen.getPrimaryDisplay().scaleFactor;
+  const x = Math.round(Number(payload.x || 0) * scale);
+  const y = Math.round(Number(payload.y || 0) * scale);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  sendMain('overlay:teach-event', { type: 'click', x, y });
+});
+ipcMain.on('overlay:teachaction', (_event, payload) => {
+  if (!teachOverlayActive || !payload) return;
+  const type = String(payload.type || '');
+  if (!['proceed', 'undo', 'approve', 'stop'].includes(type)) return;
+  sendMain('overlay:teach-event', { type });
+});
+
 ipcMain.handle('speech:start', () => startSpeech());
 ipcMain.handle('speech:stop', () => stopSpeech());
 ipcMain.handle('speech:status', () => ({ state: speechState, error: speechError }));
@@ -533,11 +1185,52 @@ ipcMain.handle('reader:load', () => {
 });
 ipcMain.handle('reader:read', (_event, options) => readScreen(options));
 
+/* Teach window IPC */
+ipcMain.handle('teach:show', () => showTeachWindow());
+ipcMain.handle('teach:hide', () => {
+  if (teachWin && !teachWin.isDestroyed()) teachWin.hide();
+  return { ok: true };
+});
+ipcMain.handle('teach:close', () => closeTeachWindow());
+ipcMain.handle('teach:get-state', () => latestTeachState);
+ipcMain.on('teach:set-state', (_event, state) => {
+  const prevStage = latestTeachState && latestTeachState.stage;
+  latestTeachState = state || null;
+  if (latestTeachState && latestTeachState.stage !== prevStage) {
+    paLog(`teach stage: ${prevStage || 'none'} -> ${latestTeachState.stage}`);
+  }
+  if (teachWinReady && teachWin && !teachWin.isDestroyed()) {
+    try {
+      teachWin.webContents.send('teach:state', state);
+    } catch (_err) {
+      /* teach window is closing */
+    }
+  }
+});
+ipcMain.on('teach:action', (_event, action) => {
+  if (!action || typeof action !== 'object') return;
+  sendMain('teach:event', action);
+});
+
+/* Tray state from renderer */
+ipcMain.on('tray:paused', (_event, paused) => {
+  const next = !!paused;
+  if (next === trayPaused) return;
+  trayPaused = next;
+  rebuildTrayMenu();
+});
+
 ipcMain.handle('app:info', () => ({
   version: app.getVersion(),
   platform: process.platform,
   electron: process.versions.electron,
   packaged: app.isPackaged,
+  tray: !!tray,
+  trayTooltip: tray ? 'Parachute — voice control' : null,
+  skillsDir: SKILLS_DIR,
+  userData: app.getPath('userData'),
+  logPath: LOG_PATH,
+  lastExternalUrl,
 }));
 
 /* ---------------- Popup window ---------------- */
@@ -560,6 +1253,7 @@ function createWindow() {
     alwaysOnTop: true,
     hasShadow: false,
     skipTaskbar: false,
+    icon: ICON_PATH,
     // Never take focus from the user's open app, so typing, keys and window
     // commands act on that app and not on the popup.
     focusable: false,
@@ -652,6 +1346,8 @@ if (!gotLock) {
   // Start every helper at once, before the window even loads, so OCR, input and
   // voice are warm by the time the popup appears or the first command arrives.
   copyScripts();
+  fs.mkdirSync(SKILLS_DIR, { recursive: true });
+  paLog(`starting Parachute ${app.getVersion()} (packaged=${app.isPackaged})`);
   startReader();
   startInput();
   sendInput({ op: 'ping' });
@@ -659,6 +1355,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     createWindow();
+    createTray();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -670,6 +1367,16 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   shutdownHelpers();
   if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy();
+  if (teachWin && !teachWin.isDestroyed()) teachWin.destroy();
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch (_err) {
+      /* ignore */
+    }
+    tray = null;
+  }
 });

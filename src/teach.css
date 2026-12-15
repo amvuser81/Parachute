@@ -1,0 +1,445 @@
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: #0b1120;
+}
+
+body {
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: #f2f6ff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.teach-app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(900px 420px at 12% -10%, rgba(47, 107, 255, 0.28), transparent 62%),
+    radial-gradient(700px 380px at 96% 0%, rgba(126, 74, 255, 0.2), transparent 60%),
+    linear-gradient(165deg, #101a30 0%, #0b1120 58%, #080d18 100%);
+  overflow: hidden;
+}
+
+.teach-app.is-dragging::after {
+  content: 'Drop a skill .json file to import it';
+  position: fixed;
+  inset: 12px;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed #6f9dff;
+  border-radius: 18px;
+  background: rgba(11, 17, 32, 0.88);
+  color: #dbe7ff;
+  font-size: 20px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.teach-top {
+  flex: none;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(8, 13, 24, 0.55);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.teach-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.teach-orb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #9cc0ff, #3473ff 55%, #1b3fc4);
+  box-shadow: 0 0 0 4px rgba(47, 107, 255, 0.16);
+  flex: none;
+}
+
+.teach-brand-name {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(242, 246, 255, 0.82);
+}
+
+.teach-brand-sep {
+  color: rgba(242, 246, 255, 0.28);
+}
+
+.teach-brand-sub {
+  font-size: 12px;
+  color: rgba(242, 246, 255, 0.55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.teach-winbtns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.teach-winbtns button {
+  all: unset;
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(242, 246, 255, 0.88);
+}
+
+.teach-winbtns button:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.teach-x {
+  padding: 6px 9px !important;
+}
+
+.teach-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 22px 26px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.teach-hero {
+  margin-bottom: 16px;
+}
+
+.teach-kicker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #9bb8ff;
+}
+
+.teach-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  background: rgba(111, 157, 255, 0.16);
+  border: 1px solid rgba(111, 157, 255, 0.3);
+  color: #dbe7ff;
+  text-transform: none;
+}
+
+.teach-hero h1 {
+  margin: 8px 0 6px;
+  font-size: 24px;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.teach-feature {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(242, 246, 255, 0.68);
+}
+
+.teach-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(250px, 0.85fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .teach-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.teach-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.teach-card {
+  margin-bottom: 14px;
+  padding: 14px 15px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.teach-grid .teach-card {
+  margin-bottom: 0;
+}
+
+.teach-card h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  color: rgba(242, 246, 255, 0.94);
+}
+
+.teach-note {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(242, 246, 255, 0.62);
+}
+
+.teach-note code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 11px;
+}
+
+.teach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 0;
+}
+
+.teach-actions button {
+  all: unset;
+  cursor: pointer;
+  padding: 7px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: #eef3ff;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.teach-actions button:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.teach-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.teach-actions button.teach-primary {
+  background: #2f6bff;
+  border-color: #5b8cff;
+  color: #fff;
+}
+
+.teach-actions button.teach-primary:hover {
+  background: #427aff;
+}
+
+.teach-flash {
+  font-size: 11.5px;
+  color: #b9d0ff;
+}
+
+.teach-ok {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #8fe3ba;
+}
+
+.teach-err {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #ffb09b;
+}
+
+.teach-template {
+  display: block;
+  width: 100%;
+  height: 270px;
+  margin-top: 6px;
+  resize: vertical;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(4, 8, 16, 0.62);
+  color: #dbe6ff;
+  font-family: 'Cascadia Mono', 'Consolas', 'Segoe UI Mono', monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow: auto;
+  user-select: text;
+}
+
+.teach-paste {
+  display: block;
+  width: 100%;
+  height: 86px;
+  resize: vertical;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(4, 8, 16, 0.55);
+  color: #eef3ff;
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.teach-paste::placeholder {
+  color: rgba(242, 246, 255, 0.35);
+}
+
+.teach-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  color: rgba(242, 246, 255, 0.66);
+}
+
+.teach-field input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(4, 8, 16, 0.55);
+  color: #f2f6ff;
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  user-select: text;
+}
+
+.teach-field input:focus {
+  border-color: #5b8cff;
+  box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.2);
+}
+
+.teach-path {
+  font-size: 11px;
+  color: rgba(242, 246, 255, 0.42);
+  word-break: break-all;
+}
+
+.teach-step-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.teach-step-list li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 12px;
+  color: rgba(242, 246, 255, 0.86);
+}
+
+.teach-step-num {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 750;
+  background: rgba(111, 157, 255, 0.2);
+  color: #cfe0ff;
+}
+
+.teach-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.teach-skill {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.teach-skill-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.teach-skill-id {
+  font-size: 10.5px;
+  color: rgba(242, 246, 255, 0.36);
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+}
+
+.teach-skill-meta {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgba(242, 246, 255, 0.6);
+}
+
+.teach-foot {
+  padding: 4px 2px 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(242, 246, 255, 0.4);
+}
+
+textarea::-webkit-scrollbar,
+.teach-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+textarea::-webkit-scrollbar-thumb,
+.teach-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+}

@@ -18,10 +18,23 @@ interface OverlayItem {
   fixed?: boolean;
 }
 
+interface TeachOverlayState {
+  active: boolean;
+  prompt: string;
+  hint: string;
+  status: string;
+  steps: string[];
+  canUndo: boolean;
+  canApprove: boolean;
+}
+
 interface OverlayBridge {
   onOverlay: (cb: (items: OverlayItem[]) => void) => void;
   onPickMode: (cb: (on: boolean) => void) => void;
   sendPicked: (payload: { x?: number; y?: number; cancel?: boolean }) => void;
+  onOverlayTeach: (cb: (state: TeachOverlayState) => void) => void;
+  sendTeachClick: (payload: { x: number; y: number }) => void;
+  sendTeachAction: (payload: { type: 'proceed' | 'undo' | 'approve' | 'stop' }) => void;
 }
 
 const pa = (window as unknown as { parachute?: OverlayBridge }).parachute;
@@ -35,12 +48,30 @@ const tones: Record<Tone, string> = {
 
 const DEFAULT_BG = '#10192e';
 const DEFAULT_FG = '#ffffff';
+const EMPTY_TEACH: TeachOverlayState = {
+  active: false,
+  prompt: '',
+  hint: '',
+  status: '',
+  steps: [],
+  canUndo: false,
+  canApprove: false,
+};
 
 let items: OverlayItem[] = [];
 let pickMode = false;
+let teachMode = false;
+let teachState: TeachOverlayState = EMPTY_TEACH;
+let barPos: { left: number; top: number } | null = null;
+let barDrag: { dx: number; dy: number; moved: boolean } | null = null;
 
 function render() {
   root.innerHTML = '';
+
+  if (teachMode) {
+    renderTeach();
+    return;
+  }
 
   if (items.length > 0) {
     const svgNS = 'http://www.w3.org/2000/svg';
@@ -157,15 +188,15 @@ function render() {
     pill.appendChild(dot);
     pill.appendChild(document.createTextNode('Click the point on your screen. Press Escape to cancel.'));
     wrap.appendChild(pill);
-    wrap.addEventListener('mousemove', (e) => {
-      cross.style.left = `${e.clientX}px`;
-      cross.style.top = `${e.clientY}px`;
-    });
     const cross = document.createElement('div');
     cross.className = 'ov-cross';
     cross.innerHTML =
       '<svg viewBox="0 0 26 26" width="26" height="26"><circle cx="13" cy="13" r="9" fill="none" stroke="#ffffff" stroke-width="2"/><circle cx="13" cy="13" r="2.5" fill="#2f6bff"/></svg>';
     wrap.appendChild(cross);
+    wrap.addEventListener('mousemove', (e) => {
+      cross.style.left = `${e.clientX}px`;
+      cross.style.top = `${e.clientY}px`;
+    });
     wrap.addEventListener('click', (e) => {
       pa?.sendPicked({ x: e.clientX, y: e.clientY });
     });
@@ -173,9 +204,138 @@ function render() {
   }
 }
 
+/* ---------------- Teach mode overlay ---------------- */
+
+function renderTeach() {
+  const backdrop = document.createElement('div');
+  backdrop.className = 'ov-teach';
+  backdrop.dataset.pa = 'teach.overlay';
+  backdrop.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('.ov-teach-bar')) return;
+    pa?.sendTeachClick({ x: e.clientX, y: e.clientY });
+  });
+  root.appendChild(backdrop);
+
+  const bar = document.createElement('div');
+  bar.className = 'ov-teach-bar';
+  bar.dataset.pa = 'teach.bar';
+  if (barPos) {
+    bar.style.left = `${barPos.left}px`;
+    bar.style.top = `${barPos.top}px`;
+    bar.style.transform = 'none';
+  }
+
+  const head = document.createElement('div');
+  head.className = 'ov-teach-head';
+  const dot = document.createElement('span');
+  dot.className = 'ov-dot';
+  head.appendChild(dot);
+  const title = document.createElement('strong');
+  title.textContent = 'Teach Parachute';
+  head.appendChild(title);
+  const count = document.createElement('span');
+  count.className = 'ov-teach-count';
+  count.textContent = `${teachState.steps.length} step${teachState.steps.length === 1 ? '' : 's'} recorded`;
+  head.appendChild(count);
+  head.addEventListener('pointerdown', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    const rect = bar.getBoundingClientRect();
+    barDrag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, moved: false };
+    try {
+      head.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (!barDrag) return;
+    barDrag.moved = true;
+    const left = Math.max(8, Math.min(window.innerWidth - 260, e.clientX - barDrag.dx));
+    const top = Math.max(8, Math.min(window.innerHeight - 80, e.clientY - barDrag.dy));
+    barPos = { left, top };
+    bar.style.left = `${left}px`;
+    bar.style.top = `${top}px`;
+    bar.style.transform = 'none';
+  });
+  head.addEventListener('pointerup', (e) => {
+    barDrag = null;
+    try {
+      head.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  });
+  bar.appendChild(head);
+
+  const prompt = document.createElement('div');
+  prompt.className = 'ov-teach-prompt';
+  prompt.dataset.pa = 'teach.prompt';
+  prompt.textContent = teachState.prompt || 'Please speak or click on the area that needs to be interacted with, when I have recorded this path I will say "Proceed".';
+  bar.appendChild(prompt);
+
+  const hint = document.createElement('div');
+  hint.className = 'ov-teach-hint';
+  hint.textContent = teachState.hint || 'Continue until you tap "Approve this workflow".';
+  bar.appendChild(hint);
+
+  if (teachState.status) {
+    const status = document.createElement('div');
+    status.className = 'ov-teach-status';
+    status.dataset.pa = 'teach.status';
+    status.textContent = teachState.status;
+    bar.appendChild(status);
+  }
+
+  const steps = document.createElement('ol');
+  steps.className = 'ov-teach-steps';
+  steps.dataset.pa = 'teach.steps';
+  if (!teachState.steps.length) {
+    const li = document.createElement('li');
+    li.className = 'is-empty';
+    li.textContent = 'No steps recorded yet. Click the first area on screen, or speak a step like "type hello".';
+    steps.appendChild(li);
+  } else {
+    teachState.steps.slice(-7).forEach((label, idx, arr) => {
+      const li = document.createElement('li');
+      const offset = teachState.steps.length - arr.length;
+      li.textContent = `${offset + idx + 1}. ${label}`;
+      steps.appendChild(li);
+    });
+  }
+  bar.appendChild(steps);
+
+  const btns = document.createElement('div');
+  btns.className = 'ov-teach-btns';
+  const addBtn = (type: 'proceed' | 'undo' | 'approve' | 'stop', label: string, cls: string, attrs: Record<string, string> = {}) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = label;
+    for (const [k, v] of Object.entries(attrs)) b.setAttribute(k, v);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      pa?.sendTeachAction({ type });
+    });
+    btns.appendChild(b);
+    return b;
+  };
+  addBtn('proceed', 'Proceed', 'ov-btn', { 'data-pa': 'teach.proceed' });
+  addBtn('undo', 'Undo last', 'ov-btn', { 'data-pa': 'teach.undo' });
+  addBtn('approve', 'Approve this workflow', 'ov-btn is-primary', { 'data-pa': 'teach.approve' });
+  addBtn('stop', 'Stop', 'ov-btn is-danger', { 'data-pa': 'teach.stop' });
+  bar.appendChild(btns);
+
+  backdrop.appendChild(bar);
+}
+
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && pickMode) {
-    pa?.sendPicked({ cancel: true });
+  if (e.key === 'Escape') {
+    if (teachMode) {
+      pa?.sendTeachAction({ type: 'stop' });
+      return;
+    }
+    if (pickMode) pa?.sendPicked({ cancel: true });
   }
 });
 
@@ -185,7 +345,19 @@ if (pa) {
     render();
   });
   pa.onPickMode((on) => {
+    if (teachMode) return;
     pickMode = !!on;
+    render();
+  });
+  pa.onOverlayTeach((next) => {
+    teachState = next && typeof next === 'object' ? { ...EMPTY_TEACH, ...next } : EMPTY_TEACH;
+    teachMode = !!teachState.active;
+    if (teachMode) {
+      pickMode = false;
+    } else {
+      barPos = null;
+      barDrag = null;
+    }
     render();
   });
 }

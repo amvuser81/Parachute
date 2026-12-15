@@ -1,3 +1,6 @@
+import type { Skill } from './skills';
+import type { OverlayTeachAction, TeachAction, TeachOverlayState, TeachUiState } from './teach';
+
 export interface OverlayItem {
   id: string;
   shape: 'circle' | 'box' | 'arrow' | 'label' | 'card';
@@ -23,6 +26,7 @@ export interface NativeResult {
   title?: string;
   text?: string;
   cancelled?: boolean;
+  waited?: boolean;
 }
 
 export interface ScreenInfo {
@@ -96,6 +100,64 @@ export interface ReaderResult {
   windows?: ReaderWindow[];
 }
 
+/* ---------------- Freebuff wait, skills and teach flow ---------------- */
+
+export interface FreebuffOpenResult {
+  ok: boolean;
+  url?: string;
+  opened?: boolean;
+  error?: string;
+}
+
+export interface FreebuffProbeResult {
+  ok: boolean;
+  found: boolean;
+  evidence: string | null;
+  detail?: string;
+  downloading?: boolean;
+  checks: number;
+  error?: string | null;
+  simulated?: boolean;
+}
+
+export interface SkillsListResult {
+  ok: boolean;
+  skills: Skill[];
+  dir?: string;
+  error?: string;
+}
+
+export interface SkillSaveResult {
+  ok: boolean;
+  skill?: Skill;
+  error?: string;
+}
+
+export interface ImportSkillDialogResult {
+  ok: boolean;
+  text?: string;
+  path?: string;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface AppInfo {
+  version: string;
+  platform: string;
+  electron: string;
+  packaged: boolean;
+  tray?: boolean;
+  trayTooltip?: string | null;
+  skillsDir?: string;
+  userData?: string;
+  logPath?: string;
+  lastExternalUrl?: string | null;
+}
+
+export interface TrayEvent {
+  type: 'show' | 'teach' | 'toggle-pause';
+}
+
 export interface ParachuteBridge {
   desktop: true;
   platform: string;
@@ -105,7 +167,7 @@ export interface ParachuteBridge {
   smoke?: boolean;
   input: (cmd: Record<string, unknown>) => Promise<NativeResult>;
   screenInfo: () => Promise<ScreenInfo>;
-  openExternal: (url: string) => Promise<{ ok: boolean }>;
+  openExternal: (url: string) => Promise<{ ok: boolean; opened?: boolean; error?: string }>;
   quit: () => void;
   moveWindow: (x: number, y: number) => void;
   overlayShow: () => Promise<{ ok: boolean }>;
@@ -121,11 +183,40 @@ export interface ParachuteBridge {
   speechStop: () => Promise<{ ok: boolean }>;
   speechStatus: () => Promise<SpeechStatus>;
   onSpeech: (cb: (ev: SpeechEvent) => void) => () => void;
-  appInfo: () => Promise<{ version: string; platform: string; electron: string; packaged: boolean }>;
+  appInfo: () => Promise<AppInfo>;
+  log: (msg: string) => void;
   readerStatus: () => Promise<ReaderStatus>;
   readerLoad: () => Promise<ReaderStatus>;
   readerRead: (options?: { words?: boolean }) => Promise<ReaderResult>;
   onReader: (cb: (status: ReaderStatus) => void) => () => void;
+
+  // Teach Parachute new tasks with Freebuff
+  freebuffOpen: () => Promise<FreebuffOpenResult>;
+  freebuffProbe: () => Promise<FreebuffProbeResult>;
+  skillsList: () => Promise<SkillsListResult>;
+  saveSkill: (skill: Skill) => Promise<SkillSaveResult>;
+  importSkillDialog: () => Promise<ImportSkillDialogResult>;
+  openSkillsFolder: () => Promise<{ ok: boolean; error?: string }>;
+
+  teachShow: () => Promise<{ ok: boolean; error?: string }>;
+  teachHide: () => Promise<{ ok: boolean }>;
+  teachClose: () => Promise<{ ok: boolean }>;
+  teachSetState: (state: TeachUiState) => void;
+  teachGetState: () => Promise<TeachUiState | null>;
+  onTeachState: (cb: (state: TeachUiState) => void) => () => void;
+  teachAction: (action: TeachAction) => void;
+  onTeachEvent: (cb: (ev: TeachAction | { type: 'window-closed' } | { type: 'tray-teach' }) => void) => () => void;
+
+  // Teach overlay capture mode
+  overlayTeachSet: (state: TeachOverlayState) => void;
+  onOverlayTeach: (cb: (state: TeachOverlayState) => void) => () => void;
+  sendTeachClick: (payload: { x: number; y: number }) => void;
+  sendTeachAction: (payload: OverlayTeachAction) => void;
+  onOverlayTeachAction: (cb: (action: OverlayTeachAction) => void) => () => void;
+
+  // Tray menu events
+  onTray: (cb: (ev: TrayEvent) => void) => () => void;
+  traySetPaused: (paused: boolean) => void;
 }
 
 declare global {

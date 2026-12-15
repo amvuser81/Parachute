@@ -1,22 +1,69 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  buildPlan,
+  COMMAND_CONFIDENCE,
   isPauseListenPhrase,
   isQuitPhrase,
   isResumeListenPhrase,
   isStopPhrase,
+  planCommand,
   stepLabel,
   type ScreenAction,
   type Step,
 } from './lib/agent';
 import { bridge, type OverlayItem, type ReaderStatus, type SpeechStatus } from './lib/native';
-import { clip, describeReader, matchReaderWords, secsOf, uniqueLines, type ReaderHit } from './lib/reader';
+import {
+  clip,
+  describeReader,
+  matchReaderWordsDetailed,
+  normText,
+  secsOf,
+  TARGET_CONFIDENCE,
+  uniqueLines,
+  wordAtPoint,
+  type ReaderHit,
+} from './lib/reader';
 import { runSelfTest } from './lib/selftest';
+import { parseSkillJson, type Skill, type SkillStep } from './lib/skills';
+import {
+  buildFreebuffPrompt,
+  COPY_INSTRUCTION,
+  draftToSkill,
+  emptyDraft,
+  FREEBUFF_REF_URL,
+  isAgreementPhrase,
+  isApproveWorkflowPhrase,
+  isImportSkillPhrase,
+  isListSkillsPhrase,
+  isProceedPhrase,
+  isStopWorkflowPhrase,
+  isUndoPhrase,
+  isWaitContinuePhrase,
+  makeDraft,
+  parseTeachRequest,
+  planToSkillSteps,
+  RECORD_HINT,
+  RECORD_PROMPT,
+  stepLabelForSkill,
+  TASK_FAILED_REPLY,
+  type OverlayTeachAction,
+  type SkillDraft,
+  type TeachAction,
+  type TeachOverlayState,
+  type TeachStage,
+  type TeachUiState,
+  type WaitInfo,
+} from './lib/teach';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 const uid = (p = 'i') => `${p}-${Math.random().toString(36).slice(2, 9)}-${Date.now().toString(36)}`;
 
 type Target = { kind: 'hit'; text: string } | { kind: 'point'; x: number; y: number };
+
+interface PendingTeach {
+  trigger: string;
+  confidence: number;
+  reason: string;
+}
 
 interface Snapshot {
   busy: boolean;
@@ -27,6 +74,23 @@ interface Snapshot {
   speech: SpeechStatus['state'];
   reader: string;
   lastTarget: Target | null;
+  teachStage: TeachStage;
+  pendingTeach: PendingTeach | null;
+  actions: string[];
+  teach: {
+    stage: TeachStage;
+    draft: SkillDraft | null;
+    steps: SkillStep[];
+    stepLabels: string[];
+    template: string;
+    skills: { id: string; name: string; phrases: string[]; steps: number; source: string }[];
+    wait: WaitInfo | null;
+    waitCaption: string;
+    recordingStatus: string;
+    lastOpenedUrl: string | null;
+    overlayActive: boolean;
+    overlayState: TeachOverlayState | null;
+  };
 }
 
 interface TestHook {
@@ -38,7 +102,44 @@ interface TestHook {
 interface StepResult {
   reply?: string;
   stop?: boolean;
+  failed?: boolean;
+  confidence?: number;
+  reason?: string;
 }
+
+interface ScreenResult extends StepResult {
+  reply: string;
+}
+
+interface PopupAction {
+  id: string;
+  label: string;
+  primary?: boolean;
+  onClick: () => void;
+}
+
+const EMPTY_OVERLAY: TeachOverlayState = {
+  active: false,
+  prompt: RECORD_PROMPT,
+  hint: RECORD_HINT,
+  status: '',
+  steps: [],
+  canUndo: false,
+  canApprove: false,
+};
+
+const START_RECORDING_PHRASES = new Set([
+  'record workflow',
+  'record the workflow',
+  'record task',
+  'record task steps',
+  'record steps',
+  'start recording',
+  'start recording workflow',
+  'begin recording',
+  'record a workflow',
+  'record this task',
+]);
 
 export default function App() {
   const [speech, setSpeech] = useState<SpeechStatus>({ state: 'idle' });
@@ -49,6 +150,24 @@ export default function App() {
   const [heard, setHeard] = useState('');
   const [reply, setReply] = useState('');
 
+  const [teachStage, setTeachStageState] = useState<TeachStage>('idle');
+  const teachStageRef = useRef<TeachStage>('idle');
+  const [draft, setDraftState] = useState<SkillDraft>(() => emptyDraft());
+  const draftRef = useRef<SkillDraft>(draft);
+  const [skills, setSkillsState] = useState<Skill[]>([]);
+  const skillsRef = useRef<Skill[]>([]);
+  const [pendingTeach, setPendingTeachState] = useState<PendingTeach | null>(null);
+  const pendingTeachRef = useRef<PendingTeach | null>(null);
+  const [waitInfo, setWaitInfo] = useState<WaitInfo | null>(null);
+  const waitRef = useRef<WaitInfo | null>(null);
+  const [waitCaption, setWaitCaptionState] = useState('');
+  const waitCaptionRef = useRef('');
+  const [recordingStatus, setRecordingStatusState] = useState('');
+  const recordingStatusRef = useRef('');
+  const lastOpenedUrlRef = useRef<string | null>(null);
+  const lastOverlayRef = useRef<TeachOverlayState>(EMPTY_OVERLAY);
+  const overlayTeachActiveRef = useRef(false);
+
   const runRef = useRef(0);
   const busyRef = useRef(false);
   const pausedRef = useRef(false);
@@ -56,28 +175,14 @@ export default function App() {
   const lastTargetRef = useRef<Target | null>(null);
   const runPlanRef = useRef<(text: string) => Promise<string>>(async () => '');
   const handleSpeechRef = useRef<(text: string, confidence?: number) => void>(() => {});
+  const startTeachRef = useRef<(trigger?: string, source?: string) => Promise<void>>(async () => {});
+  const teachEventRef = useRef<(ev: TeachAction | { type: string; [key: string]: unknown }) => void>(() => {});
+  const overlayActionRef = useRef<(ev: OverlayTeachAction) => void>(() => {});
   const dragRef = useRef<{ screenX: number; screenY: number; winX: number; winY: number } | null>(null);
-  const snapshotRef = useRef<Snapshot>({
-    busy: false,
-    caption: '',
-    reply: '',
-    heard: '',
-    paused: false,
-    speech: 'idle',
-    reader: 'idle',
-    lastTarget: null,
-  });
-
-  snapshotRef.current = {
-    busy,
-    caption,
-    reply,
-    heard,
-    paused,
-    speech: speech.state,
-    reader: reader?.state ?? 'idle',
-    lastTarget: lastTargetRef.current,
-  };
+  const waitTokenRef = useRef(0);
+  const waitTimerRef = useRef<number | null>(null);
+  const teachClickBusyRef = useRef(false);
+  const snapshotRef = useRef<Snapshot | null>(null);
 
   function respond(text: string) {
     setReply(text);
@@ -86,6 +191,89 @@ export default function App() {
   function setPausedBoth(v: boolean) {
     pausedRef.current = v;
     setPaused(v);
+  }
+
+  function setTeachStage(st: TeachStage) {
+    teachStageRef.current = st;
+    setTeachStageState(st);
+  }
+
+  function setDraft(d: SkillDraft) {
+    draftRef.current = d;
+    setDraftState(d);
+  }
+
+  function setSkills(list: Skill[]) {
+    skillsRef.current = list;
+    setSkillsState(list);
+  }
+
+  function setPendingTeach(p: PendingTeach | null) {
+    pendingTeachRef.current = p;
+    setPendingTeachState(p);
+  }
+
+  function setWaitCaption(v: string) {
+    waitCaptionRef.current = v;
+    setWaitCaptionState(v);
+  }
+
+  function setRecordingStatus(v: string) {
+    recordingStatusRef.current = v;
+    setRecordingStatusState(v);
+  }
+
+  function buildTeachUi(): TeachUiState {
+    const d = draftRef.current || emptyDraft();
+    return {
+      stage: teachStageRef.current,
+      draft: d,
+      template: buildFreebuffPrompt(d, skillsRef.current),
+      wait: waitRef.current,
+      waitMessage: waitCaptionRef.current,
+      skills: skillsRef.current,
+      recordingPrompt: RECORD_PROMPT,
+      recordingStatus: recordingStatusRef.current,
+      overlaySteps: d.steps.map(stepLabelForSkill),
+    };
+  }
+
+  function pushTeachUi() {
+    bridge?.teachSetState(buildTeachUi());
+  }
+
+  function setOverlayTeach(state: TeachOverlayState, active: boolean) {
+    lastOverlayRef.current = state;
+    overlayTeachActiveRef.current = active;
+    bridge?.overlayTeachSet(state);
+  }
+
+  function makeOverlayState(d: SkillDraft, active: boolean, status: string): TeachOverlayState {
+    const labels = d.steps.map(stepLabelForSkill);
+    return {
+      active,
+      prompt: RECORD_PROMPT,
+      hint: RECORD_HINT,
+      status,
+      steps: labels,
+      canUndo: labels.length > 0,
+      canApprove: labels.length > 0,
+    };
+  }
+
+  function refreshSkills(): Promise<Skill[]> {
+    const b = bridge;
+    if (!b) return Promise.resolve(skillsRef.current);
+    return b.skillsList().then(
+      (r) => {
+        if (r.ok) {
+          setSkills(r.skills);
+          pushTeachUi();
+        }
+        return skillsRef.current;
+      },
+      () => skillsRef.current,
+    );
   }
 
   // The popup never takes focus, so it drags itself instead of using the native
@@ -140,46 +328,89 @@ export default function App() {
     );
   }
 
-  function cancelRun() {
+  function cancelRun(keepOverlay = false) {
     runRef.current++;
     busyRef.current = false;
     setBusy(false);
     setCaption('');
-    if (bridge) {
+    if (bridge && !keepOverlay) {
       bridge.overlayClear();
       bridge.overlayHide();
       bridge.overlayCancelPick();
     }
   }
 
+  function stopWaitPings() {
+    waitTokenRef.current++;
+    if (waitTimerRef.current !== null) {
+      window.clearTimeout(waitTimerRef.current);
+      waitTimerRef.current = null;
+    }
+  }
+
+  function endTeach(message: string, reason = 'ended') {
+    stopWaitPings();
+    cancelRun(false);
+    recordingStatusRef.current = '';
+    setRecordingStatusState('');
+    teachClickBusyRef.current = false;
+    if (bridge) {
+      setOverlayTeach(makeOverlayState(draftRef.current, false, ''), false);
+      bridge.overlayClear();
+      bridge.teachClose();
+    }
+    setPendingTeach(null);
+    setTeachStage('idle');
+    setDraft(emptyDraft());
+    setWaitCaption('');
+    respond(message);
+    pushTeachUi();
+    bridge?.log(`teach: ${reason}`);
+  }
+
+  function cancelTeach(message = 'Teaching stopped.') {
+    endTeach(message, 'cancelled');
+  }
+
   function handleStop() {
     const wasBusy = busyRef.current;
+    const hadPending = !!pendingTeachRef.current;
+    const stage = teachStageRef.current;
+    if (stage !== 'idle') {
+      cancelTeach('Teaching stopped.');
+      return;
+    }
+    setPendingTeach(null);
     cancelRun();
-    respond(wasBusy ? 'Stopped.' : 'Nothing to stop.');
+    respond(wasBusy || hadPending ? 'Stopped.' : 'Nothing to stop.');
   }
 
   /* ---------------- Screen steps ---------------- */
 
-  async function runScreen(action: ScreenAction, query: string, dead: () => boolean): Promise<{ reply: string }> {
+  async function runScreen(action: ScreenAction, query: string, dead: () => boolean, quick = false): Promise<ScreenResult> {
     const b = bridge;
     if (!b) return { reply: 'Screen reading needs the Parachute Windows app.' };
-    const needWords = action === 'click' || action === 'doubleclick' || action === 'rightclick' || action === 'locate';
+    const needWords = action === 'click' || action === 'doubleclick' || action === 'rightclick' || action === 'locate' || action === 'verify';
     setCaption(stepLabel({ kind: 'screen', action, query }));
     const first = await b.readerRead({ words: needWords });
     if (dead()) return { reply: '' };
     let res = first;
-    let hit: ReaderHit | null = null;
-    if (needWords && res.ok) hit = matchReaderWords(res.lines || [], query);
-    if (needWords && res.ok && !hit) {
-      // One more try in case the screen was still changing.
+    let match = res.ok && needWords ? matchReaderWordsDetailed(res.lines || [], query) : null;
+    if (needWords && res.ok && (!match || !match.hit)) {
+      // One more try in case the screen was still changing or OCR missed a word.
       await sleep(320);
       if (dead()) return { reply: '' };
       res = await b.readerRead({ words: true });
       if (dead()) return { reply: '' };
-      if (res.ok) hit = matchReaderWords(res.lines || [], query);
+      if (res.ok) match = matchReaderWordsDetailed(res.lines || [], query);
     }
+    const hit: ReaderHit | null = match?.hit ?? null;
+    const conf = match?.confidence ?? 0;
     console.log(
-      `[screen] ${action}${query ? ` "${query}"` : ''} ${res.ok ? 'ok' : 'fail'} ms=${res.ms ?? 0} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0}`,
+      `[screen] ${action}${query ? ` "${query}"` : ''} ${res.ok ? 'ok' : 'fail'} ms=${res.ms ?? 0} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${match?.reason ?? 'n/a'}`,
+    );
+    b.log(
+      `screen ${action}${query ? ` "${clip(query, 40)}"` : ''} ok=${res.ok} ms=${res.ms ?? 0} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${clip(match?.reason ?? 'n/a', 80)}`,
     );
     if (!res.ok) return { reply: `I could not read the screen: ${res.error ?? 'the screen reader failed'}.` };
     const secs = secsOf(res.ms);
@@ -251,15 +482,21 @@ export default function App() {
       return { reply: text };
     }
 
-    if (!hit) {
-      const seen = uniqueLines(res.lines || []);
-      const sample = seen
-        .slice(0, 6)
-        .map((t) => `"${clip(t, 32)}"`)
-        .join(', ');
-      const text = `I could not find "${clip(query, 40)}" on your screen.${sample ? ` Text I could read: ${sample}${seen.length > 6 ? ', …' : ''}.` : ' I did not find readable text there.'}`;
+    if (action === 'verify') {
+      if (!hit) {
+        const reason = `verify "${clip(query, 40)}" failed: ${match?.reason ?? 'not found'} (confidence ${conf.toFixed(2)} < ${TARGET_CONFIDENCE})`;
+        console.log('[confidence] ' + reason);
+        return { reply: TASK_FAILED_REPLY, failed: true, confidence: conf, reason };
+      }
+      const text = `Verified "${clip(hit.text, 40)}" on screen (read in ${secs} s, confidence ${conf.toFixed(2)}).`;
       console.log('[screen] reply:', text);
-      return { reply: text };
+      return { reply: text, confidence: conf };
+    }
+
+    if (!hit) {
+      const reason = `${action} "${clip(query, 40)}" failed: ${match?.reason ?? 'not found'} (confidence ${conf.toFixed(2)} < ${TARGET_CONFIDENCE})`;
+      console.log('[confidence] ' + reason);
+      return { reply: TASK_FAILED_REPLY, failed: true, confidence: conf, reason };
     }
 
     const cx = Math.round(hit.x + hit.w / 2);
@@ -278,11 +515,16 @@ export default function App() {
       ]);
       const text = `Found "${shown}" at about ${cx}, ${cy} (read in ${secs} s). Say "click it", "double click it" or "right click it".`;
       console.log('[screen] reply:', text);
-      await sleep(2200);
-      if (dead()) return { reply: '' };
+      if (!quick) {
+        await sleep(2200);
+        if (dead()) return { reply: '' };
+      } else {
+        await sleep(200);
+        if (dead()) return { reply: '' };
+      }
       b.overlayClear();
       b.overlayHide();
-      return { reply: text };
+      return { reply: text, confidence: conf };
     }
 
     setCaption(`${action === 'doubleclick' ? 'Double-clicking' : action === 'rightclick' ? 'Right-clicking' : 'Clicking'} "${shown}"`);
@@ -311,8 +553,9 @@ export default function App() {
     lastTargetRef.current = { kind: 'hit', text: hit.text };
     const verb = action === 'doubleclick' ? 'Double-clicked' : action === 'rightclick' ? 'Right-clicked' : 'Clicked';
     const text = `${verb} "${shown}" at ${cx}, ${cy} (read in ${secs} s).`;
+    console.log(`[confidence] ${action} "${shown}" ok confidence=${conf.toFixed(2)} candidates=${match?.candidates ?? 1}`);
     console.log('[screen] reply:', text);
-    return { reply: text };
+    return { reply: text, confidence: conf };
   }
 
   /* ---------------- Step executor ---------------- */
@@ -356,17 +599,25 @@ export default function App() {
         }
         const action: ScreenAction = step.double ? 'doubleclick' : step.button === 'right' ? 'rightclick' : 'click';
         const r = await runScreen(action, t.text, dead);
-        return { reply: r.reply };
+        return { reply: r.reply, failed: r.failed, confidence: r.confidence, reason: r.reason };
       }
       case 'screen': {
-        const r = await runScreen(step.action, step.query ?? '', dead);
-        return { reply: r.reply };
+        const r = await runScreen(step.action, step.query ?? '', dead, step.quick === true);
+        return { reply: r.reply, failed: r.failed, confidence: r.confidence, reason: r.reason };
       }
       case 'native': {
         if (!bridge) return { reply: 'This needs the Parachute Windows app.' };
         const res = await bridge.input(step.cmd);
         if (dead()) return {};
-        if (!res.ok) return { reply: `Windows said: ${res.error ?? 'the action failed'}.` };
+        if (!res.ok) {
+          bridge.log(`native failed op=${String(step.cmd.op ?? '')} target=${clip(String(step.cmd.target ?? ''), 60)} error=${clip(String(res.error ?? 'the action failed'), 120)}`);
+          return { reply: `Windows said: ${res.error ?? 'the action failed'}.`, stop: true };
+        }
+        if (step.cmd.op === 'launch') {
+          bridge.log(
+            `launch target=${clip(String(step.cmd.target ?? ''), 80)} waited=${res.waited === true} title=${clip(String(res.title ?? ''), 60)}`,
+          );
+        }
         if (step.cmd.op === 'screenshot' && res.path) return { reply: `Screenshot saved to ${res.path}` };
         if (step.cmd.op === 'clipread') {
           return { reply: res.text ? `Clipboard: ${clip(res.text, 300)}` : 'The clipboard has no text.' };
@@ -396,14 +647,21 @@ export default function App() {
         bridge.overlayCancelPick();
       }
     }
-    const plan = buildPlan(text);
-    if (!plan) {
-      const msg = `I don't know that command yet: "${clip(text, 48)}". Say "help" for examples.`;
+    setPendingTeach(null);
+    const decision = planCommand(text, { skills: skillsRef.current });
+    const plan = decision.plan;
+    if (!plan || plan.confidence < COMMAND_CONFIDENCE) {
+      const fail: PendingTeach = { trigger: text, confidence: decision.confidence, reason: decision.reason };
+      setPendingTeach(fail);
       busyRef.current = false;
       setBusy(false);
       setCaption('');
-      respond(msg);
-      return msg;
+      console.log(
+        `[confidence] task blocked before start: phrase="${clip(text, 48)}" confidence=${decision.confidence.toFixed(2)} threshold=${COMMAND_CONFIDENCE} reason=${decision.reason}`,
+      );
+      bridge?.log(`task blocked before start: confidence ${decision.confidence.toFixed(2)} < ${COMMAND_CONFIDENCE} (${decision.reason})`);
+      respond(TASK_FAILED_REPLY);
+      return TASK_FAILED_REPLY;
     }
     const token = ++runRef.current;
     busyRef.current = true;
@@ -412,27 +670,580 @@ export default function App() {
     setCaption(stepLabel(plan.steps[0]));
     const dead = () => runRef.current !== token;
     let last = '';
+    let failed: PendingTeach | null = null;
     try {
+      console.log(
+        `[plan] start source=${plan.skillId ? `skill:${plan.skillId}` : 'built-in'} confidence=${plan.confidence.toFixed(2)} steps=${plan.steps.length} phrase="${clip(text, 48)}"`,
+      );
+      bridge?.log(
+        `plan start source=${plan.skillId ? `skill:${plan.skillId}` : 'built-in'} confidence=${plan.confidence.toFixed(2)} steps=${plan.steps.length} phrase="${clip(text, 48)}"`,
+      );
       for (const step of plan.steps) {
         if (dead()) return '';
         setCaption(stepLabel(step));
         const res = await execStep(step, dead);
         if (dead()) return '';
         if (res.reply) last = res.reply;
+        if (res.failed) {
+          failed = {
+            trigger: text,
+            confidence: res.confidence ?? plan.confidence,
+            reason: res.reason ?? 'step confidence below threshold',
+          };
+          break;
+        }
         if (res.stop) break;
       }
     } catch (err) {
-      if (!dead()) last = `Something went wrong: ${err instanceof Error ? err.message : String(err)}`;
+      if (!dead()) {
+        last = `Something went wrong: ${err instanceof Error ? err.message : String(err)}`;
+        bridge?.log(`plan error: ${clip(err instanceof Error ? err.message : String(err), 160)}`);
+      }
     }
     if (dead()) return '';
     busyRef.current = false;
     setBusy(false);
     setCaption('');
+    if (failed) {
+      setPendingTeach(failed);
+      console.log(
+        `[confidence] task stopped mid-run: confidence=${failed.confidence.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${failed.reason}`,
+      );
+      bridge?.log(`task stopped mid-run: confidence ${failed.confidence.toFixed(2)} (${failed.reason})`);
+      respond(TASK_FAILED_REPLY);
+      return TASK_FAILED_REPLY;
+    }
     const final = last || 'Done.';
     respond(final);
+    bridge?.log(`task done: phrase="${clip(text, 48)}" reply="${clip(final.replace(/\n/g, ' '), 100)}"`);
     return final;
   }
   runPlanRef.current = runPlan;
+
+  /* ---------------- Teach flow ---------------- */
+
+  function openFreebuffLink(context: 'teach' | 'again'): Promise<boolean> {
+    const b = bridge;
+    if (!b) return Promise.resolve(false);
+    return b.freebuffOpen().then(
+      (res) => {
+        lastOpenedUrlRef.current = res.url || FREEBUFF_REF_URL;
+        if (res.ok) {
+          b.log(`freebuff link opened context=${context} opened=${res.opened === true}`);
+          if (context === 'again') {
+            if (teachStageRef.current === 'copy' || teachStageRef.current === 'review') respond(COPY_INSTRUCTION);
+            else if (teachStageRef.current === 'waiting') respond('Opened Freebuff again in your browser.');
+          }
+          return true;
+        }
+        const msg = res.error || 'I could not open the browser.';
+        b.log(`freebuff link failed: ${msg}`);
+        if (context === 'again' || teachStageRef.current === 'copy' || teachStageRef.current === 'review') {
+          respond(`I could not open the browser: ${msg}`);
+        } else {
+          setWaitCaption('Could not open the browser. Choose "Open link again".');
+        }
+        return false;
+      },
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        b.log(`freebuff link error: ${msg}`);
+        setWaitCaption('Could not open the browser. Choose "Open link again".');
+        return false;
+      },
+    );
+  }
+
+  function enterCopyStage(how: 'auto' | 'manual', evidence?: string | null) {
+    if (teachStageRef.current !== 'waiting') return;
+    stopWaitPings();
+    setWaitCaption('');
+    setTeachStage('copy');
+    setCaption('');
+    respond(COPY_INSTRUCTION);
+    pushTeachUi();
+    bridge?.teachShow();
+    bridge?.log(`teach: copy stage (${how}, evidence=${evidence || 'none'})`);
+  }
+
+  function continueFromWait(how: 'voice' | 'button') {
+    if (teachStageRef.current !== 'waiting') return;
+    enterCopyStage('manual', `manual-${how}`);
+  }
+
+  function startWaitPings(draftId: string) {
+    stopWaitPings();
+    const token = waitTokenRef.current;
+    const b = bridge;
+    if (!b) return;
+    const started = Date.now();
+    let checks = 0;
+    let errors = 0;
+
+    const tick = async () => {
+      if (token !== waitTokenRef.current || teachStageRef.current !== 'waiting' || draftRef.current.id !== draftId) return;
+      checks++;
+      let r: Awaited<ReturnType<typeof b.freebuffProbe>> | null = null;
+      try {
+        r = await b.freebuffProbe();
+      } catch (err) {
+        console.log('[teach] probe error:', err instanceof Error ? err.message : String(err));
+        b.log(`wait probe error: ${clip(err instanceof Error ? err.message : String(err), 120)}`);
+        r = null;
+      }
+      if (token !== waitTokenRef.current || teachStageRef.current !== 'waiting' || draftRef.current.id !== draftId) return;
+      if (r && r.found) {
+        const info: WaitInfo = {
+          elapsedMs: Date.now() - started,
+          checks,
+          evidence: r.evidence,
+          downloading: false,
+          error: null,
+          nextCheckMs: 0,
+        };
+        waitRef.current = info;
+        setWaitInfo(info);
+        console.log(`[teach] freebuff found evidence=${r.evidence} checks=${checks} elapsed=${info.elapsedMs}ms`);
+        enterCopyStage('auto', r.evidence);
+        return;
+      }
+      let msg: string;
+      if (!r) {
+        errors++;
+        msg = `Waiting for Freebuff… check ${checks} failed, retrying.`;
+      } else if (r.downloading) {
+        errors = 0;
+        msg = 'Downloading Freebuff… I will continue when it finishes.';
+      } else if (r.error) {
+        errors = 0;
+        msg = `Waiting for Freebuff… retrying check ${checks}.`;
+      } else {
+        errors = 0;
+        msg = `Waiting for Freebuff… check ${checks}. Install and sign up, or choose "I have Freebuff".`;
+      }
+      const delay = r ? 1000 : Math.min(5000, 900 + errors * 600);
+      const info: WaitInfo = {
+        elapsedMs: Date.now() - started,
+        checks,
+        evidence: null,
+        downloading: !!(r && r.downloading),
+        error: (r && r.error) || (!r ? 'probe failed' : null),
+        nextCheckMs: delay,
+      };
+      waitRef.current = info;
+      setWaitInfo(info);
+      setWaitCaption(msg);
+      if (checks === 1 || checks % 10 === 0) {
+        console.log(`[teach] wait ping #${checks} found=false next=${delay}ms`);
+        b.log(
+          `wait ping #${checks} found=false next=${delay}ms downloading=${!!(r && r.downloading)} errors=${errors}${r && r.error ? ` probeError=${clip(r.error, 120)}` : ''}`,
+        );
+      }
+      waitTimerRef.current = window.setTimeout(() => {
+        void tick();
+      }, delay);
+    };
+    waitTimerRef.current = window.setTimeout(() => {
+      void tick();
+    }, 300);
+  }
+
+  async function startTeach(trigger = '', source = 'manual') {
+    const b = bridge;
+    if (!b) {
+      respond('Teaching needs the Parachute Windows app.');
+      return;
+    }
+    stopWaitPings();
+    if (busyRef.current) cancelRun(false);
+    recordingStatusRef.current = '';
+    setRecordingStatusState('');
+    if (overlayTeachActiveRef.current) {
+      setOverlayTeach(makeOverlayState(draftRef.current, false, ''), false);
+    }
+    const d = makeDraft(trigger, skillsRef.current);
+    setDraft(d);
+    setPendingTeach(null);
+    setWaitCaption('Opening Freebuff in your browser…');
+    waitRef.current = { elapsedMs: 0, checks: 0, evidence: null, downloading: false, error: null, nextCheckMs: 0 };
+    setWaitInfo(waitRef.current);
+    setTeachStage('waiting');
+    setReply('');
+    respond('Opening Freebuff in your browser. Download it and sign up, then I will show the next step. Say "stop" to cancel.');
+    pushTeachUi();
+    b.log(`teach: start source=${source} trigger=${trigger ? 'yes' : 'no'}`);
+    const opened = await openFreebuffLink('teach');
+    if (teachStageRef.current !== 'waiting' || draftRef.current.id !== d.id) return;
+    if (opened) {
+      setWaitCaption('Opened Freebuff in your browser. Install and sign up, or choose "I have Freebuff".');
+    } else if (!waitCaptionRef.current) {
+      setWaitCaption('Could not open the browser. Choose "Open link again".');
+    }
+    startWaitPings(d.id);
+  }
+  startTeachRef.current = startTeach;
+
+  function reopenFreebuff() {
+    const stage = teachStageRef.current;
+    if (stage === 'waiting') {
+      void openFreebuffLink('again');
+      return;
+    }
+    void openFreebuffLink('again');
+  }
+
+  function startRecording() {
+    const b = bridge;
+    if (!b) return;
+    const stage = teachStageRef.current;
+    if (stage !== 'copy' && stage !== 'review') return;
+    stopWaitPings();
+    const d = draftRef.current;
+    recordingStatusRef.current = '';
+    setRecordingStatusState('');
+    teachClickBusyRef.current = false;
+    setTeachStage('recording');
+    setCaption('Recording workflow…');
+    b.teachHide();
+    const overlay = makeOverlayState(d, true, 'Ready for the first step. Click an area on screen, or speak a step.');
+    setOverlayTeach(overlay, true);
+    respond(`${RECORD_PROMPT} ${RECORD_HINT}`);
+    pushTeachUi();
+    b.log(`teach: recording started existingSteps=${d.steps.length}`);
+  }
+
+  function addRecordedStep(step: SkillStep) {
+    const d = draftRef.current;
+    const nextDraft: SkillDraft = { ...d, steps: [...d.steps, step], saved: false };
+    setDraft(nextDraft);
+    const label = stepLabelForSkill(step);
+    const status = `Recorded: ${label}. Proceed with the next step, or tap "Approve this workflow".`;
+    recordingStatusRef.current = status;
+    setRecordingStatusState(status);
+    setCaption(`Recording workflow… ${nextDraft.steps.length} step${nextDraft.steps.length === 1 ? '' : 's'}`);
+    setOverlayTeach(makeOverlayState(nextDraft, true, status), true);
+    respond(status);
+    pushTeachUi();
+    console.log(`[teach] step recorded: op=${step.op} total=${nextDraft.steps.length}`);
+    bridge?.log(`teach: step recorded op=${step.op} total=${nextDraft.steps.length}`);
+  }
+
+  function handleOverlayClick(x: number, y: number) {
+    if (teachStageRef.current !== 'recording' || teachClickBusyRef.current) return;
+    const b = bridge;
+    if (!b) return;
+    teachClickBusyRef.current = true;
+    void (async () => {
+      let step: SkillStep = { op: 'clickPoint', x, y, button: 'left' };
+      try {
+        const res = await b.readerRead({ words: true });
+        if (teachStageRef.current !== 'recording') return;
+        if (res.ok) {
+          const w = wordAtPoint(res.lines || [], x, y, 26);
+          if (w && w.text.trim()) {
+            step = { op: 'clickText', text: w.text.trim(), button: 'left' };
+            console.log(`[teach] click ${x},${y} labelled "${w.text}"`);
+          } else {
+            console.log(`[teach] click ${x},${y} has no OCR label; saved as clickPoint`);
+          }
+        } else {
+          console.log(`[teach] click ${x},${y} OCR failed: ${res.error || 'unknown'}; saved as clickPoint`);
+        }
+      } catch (err) {
+        console.log('[teach] click OCR error:', err instanceof Error ? err.message : String(err));
+      } finally {
+        teachClickBusyRef.current = false;
+      }
+      if (teachStageRef.current !== 'recording') return;
+      addRecordedStep(step);
+    })();
+  }
+
+  function handleOverlayProceed() {
+    if (teachStageRef.current !== 'recording') return;
+    const status = 'Ready for the next step. Click an area on screen, or speak a step.';
+    recordingStatusRef.current = status;
+    setRecordingStatusState(status);
+    setOverlayTeach(makeOverlayState(draftRef.current, true, status), true);
+    respond('Proceed. Please speak or click on the next area, or say "approve this workflow".');
+    pushTeachUi();
+  }
+
+  function undoLastStep() {
+    if (teachStageRef.current !== 'recording') return;
+    const d = draftRef.current;
+    if (!d.steps.length) {
+      const msg = 'There is nothing to undo yet.';
+      respond(msg);
+      return;
+    }
+    const removed = d.steps[d.steps.length - 1];
+    const nextDraft: SkillDraft = { ...d, steps: d.steps.slice(0, -1), saved: false };
+    setDraft(nextDraft);
+    const status = `Removed: ${stepLabelForSkill(removed)}. ${nextDraft.steps.length} step${nextDraft.steps.length === 1 ? '' : 's'} recorded.`;
+    recordingStatusRef.current = status;
+    setRecordingStatusState(status);
+    setOverlayTeach(makeOverlayState(nextDraft, true, status), true);
+    setCaption(`Recording workflow… ${nextDraft.steps.length} step${nextDraft.steps.length === 1 ? '' : 's'}`);
+    respond(status);
+    pushTeachUi();
+    bridge?.log(`teach: undo last step (${nextDraft.steps.length} left)`);
+  }
+
+  async function approveWorkflow() {
+    const b = bridge;
+    if (!b || teachStageRef.current !== 'recording') return;
+    const d = draftRef.current;
+    if (!d.steps.length) {
+      const msg = 'Record at least one step before approving this workflow.';
+      recordingStatusRef.current = msg;
+      setRecordingStatusState(msg);
+      setOverlayTeach(makeOverlayState(d, true, msg), true);
+      respond(msg);
+      return;
+    }
+    setOverlayTeach(makeOverlayState(d, false, ''), false);
+    b.overlayClear();
+    const skill = draftToSkill({ ...d, saved: true });
+    let saved: Skill = skill;
+    try {
+      const res = await b.saveSkill(skill);
+      if (res.ok && res.skill) saved = res.skill;
+      else {
+        const msg = res.error || 'Could not save the skill.';
+        b.log(`teach: save approved skill failed: ${msg}`);
+        const errStatus = `Could not save the workflow: ${msg}`;
+        recordingStatusRef.current = errStatus;
+        setRecordingStatusState(errStatus);
+        setOverlayTeach(makeOverlayState(d, true, errStatus), true);
+        respond(errStatus);
+        return;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      b.log(`teach: save approved skill error: ${msg}`);
+      respond(`Could not save the workflow: ${msg}`);
+      return;
+    }
+    let list = skillsRef.current;
+    try {
+      const lr = await b.skillsList();
+      if (lr.ok) list = lr.skills;
+    } catch {
+      /* use local list */
+    }
+    if (!list.some((s) => s.id === saved.id)) list = [saved, ...list];
+    setSkills(list);
+    const nextDraft: SkillDraft = { ...d, saved: true, name: saved.name, phrases: saved.phrases };
+    setDraft(nextDraft);
+    recordingStatusRef.current = '';
+    setRecordingStatusState('');
+    setCaption('');
+    setTeachStage('review');
+    const msg = `Workflow approved and saved as skill "${saved.name}". Copy the updated text into Freebuff, or import a skill file.`;
+    respond(msg);
+    pushTeachUi();
+    await b.teachShow();
+    b.log(`teach: workflow approved id=${saved.id} steps=${saved.steps.length}`);
+  }
+
+  function handleRecordingSpeech(text: string) {
+    if (isApproveWorkflowPhrase(text)) {
+      void approveWorkflow();
+      return;
+    }
+    if (isUndoPhrase(text)) {
+      undoLastStep();
+      return;
+    }
+    if (isProceedPhrase(text)) {
+      handleOverlayProceed();
+      return;
+    }
+    if (isStopWorkflowPhrase(text)) {
+      cancelTeach('Teaching stopped.');
+      return;
+    }
+    const recorded = planToSkillSteps(text);
+    if (!recorded.steps.length) {
+      const msg = recorded.error || 'I could not record that step.';
+      recordingStatusRef.current = msg;
+      setRecordingStatusState(msg);
+      setOverlayTeach(makeOverlayState(draftRef.current, true, msg), true);
+      respond(msg);
+      console.log(`[teach] speech not recorded: ${msg}`);
+      return;
+    }
+    for (const step of recorded.steps) addRecordedStep(step);
+  }
+
+  function saveDraftDetails(nameRaw: string, phrasesRaw: string[]) {
+    const d = draftRef.current;
+    const name = nameRaw.trim().slice(0, 80) || d.name || 'Taught task';
+    const phrases = Array.from(new Set(phrasesRaw.map((p) => p.trim().slice(0, 120)).filter(Boolean))).slice(0, 12);
+    if (!phrases.length) {
+      respond('A skill needs at least one voice phrase.');
+      return;
+    }
+    const updated: SkillDraft = { ...d, name, phrases, trigger: d.trigger || phrases[0] };
+    setDraft(updated);
+    bridge?.log(`teach: details updated saved=${updated.saved} phrases=${phrases.length}`);
+    if (updated.saved) {
+      const skill = draftToSkill(updated);
+      void bridge?.saveSkill(skill).then(
+        (res) => {
+          if (res.ok && res.skill) {
+            const list = skillsRef.current.map((s) => (s.id === res.skill!.id ? res.skill! : s));
+            if (!list.some((s) => s.id === res.skill!.id)) list.unshift(res.skill);
+            setSkills(list);
+            pushTeachUi();
+            respond(`Saved skill details for "${res.skill.name}". Say "${res.skill.phrases[0]}" to run it.`);
+          } else {
+            respond(`Could not save skill details: ${res.error || 'unknown error'}`);
+          }
+        },
+        (err: unknown) => respond(`Could not save skill details: ${err instanceof Error ? err.message : String(err)}`),
+      );
+    } else {
+      pushTeachUi();
+      respond(`Updated the draft details for "${name}". Record steps and approve the workflow to save it.`);
+    }
+  }
+
+  function installSkillFromEvent(skill: Skill) {
+    const b = bridge;
+    if (!b) return;
+    void refreshSkills().then((list) => {
+      let finalList = list;
+      if (!finalList.some((s) => s.id === skill.id)) finalList = [skill, ...finalList];
+      if (finalList !== list) setSkills(finalList);
+      pushTeachUi();
+      respond(`Installed skill "${skill.name}". Say "${skill.phrases[0]}" to run it.`);
+      b.log(`skill installed from teach window: ${skill.id} steps=${skill.steps.length}`);
+    });
+  }
+
+  async function importSkillByVoice() {
+    const b = bridge;
+    if (!b) return;
+    try {
+      const r = await b.importSkillDialog();
+      if (r.cancelled) {
+        respond('Skill import cancelled.');
+        return;
+      }
+      if (!r.ok || !r.text) {
+        respond(r.error || 'Could not read that skill file.');
+        return;
+      }
+      const parsed = parseSkillJson(r.text);
+      if (!parsed.ok) {
+        respond(`Could not install the skill: ${parsed.error}`);
+        b.log(`skill import parse failed: ${parsed.error}`);
+        return;
+      }
+      const saved = await b.saveSkill(parsed.skill);
+      if (!saved.ok || !saved.skill) {
+        respond(`Could not save the skill: ${saved.error || 'unknown error'}`);
+        return;
+      }
+      await refreshSkills();
+      pushTeachUi();
+      respond(`Installed skill "${saved.skill.name}". Say "${saved.skill.phrases[0]}" to run it.`);
+    } catch (err) {
+      respond(`Could not import the skill: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function handleTeachAction(ev: TeachAction | { type: string; [key: string]: unknown }) {
+    switch (ev.type) {
+      case 'start-recording':
+        startRecording();
+        break;
+      case 'open-link':
+        reopenFreebuff();
+        break;
+      case 'copied':
+        respond(COPY_INSTRUCTION);
+        bridge?.log('teach: template copied');
+        break;
+      case 'save-details': {
+        const e = ev as Extract<TeachAction, { type: 'save-details' }>;
+        saveDraftDetails(String(e.name || ''), Array.isArray(e.phrases) ? e.phrases : []);
+        break;
+      }
+      case 'install-skill': {
+        const e = ev as Extract<TeachAction, { type: 'install-skill' }>;
+        if (e.skill) installSkillFromEvent(e.skill);
+        break;
+      }
+      case 'skill-error':
+        bridge?.log(`teach window skill error: ${String((ev as { error?: string }).error || 'unknown')}`);
+        break;
+      case 'finish':
+      case 'close': {
+        const d = draftRef.current;
+        if (d.saved) {
+          endTeach(`Teach mode closed. Say "${d.phrases[0] || d.name}" to run "${d.name}".`, 'closed after save');
+        } else {
+          endTeach('Teach mode closed.', 'closed before save');
+        }
+        break;
+      }
+      case 'window-closed': {
+        const d = draftRef.current;
+        if (teachStageRef.current === 'copy' || teachStageRef.current === 'review') {
+          endTeach(
+            d.saved ? `Teach window closed. Skill "${d.name}" is saved.` : 'Teach window closed.',
+            'window closed',
+          );
+        } else if (teachStageRef.current === 'idle') {
+          bridge?.teachClose();
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  teachEventRef.current = handleTeachAction;
+
+  function handleOverlayAction(ev: OverlayTeachAction) {
+    if (!ev || typeof ev !== 'object') return;
+    switch (ev.type) {
+      case 'click':
+        handleOverlayClick(Number((ev as { x?: number }).x || 0), Number((ev as { y?: number }).y || 0));
+        break;
+      case 'proceed':
+        handleOverlayProceed();
+        break;
+      case 'undo':
+        undoLastStep();
+        break;
+      case 'approve':
+        void approveWorkflow();
+        break;
+      case 'stop':
+        cancelTeach('Teaching stopped.');
+        break;
+      default:
+        break;
+    }
+  }
+  overlayActionRef.current = handleOverlayAction;
+
+  function acceptPendingTeach() {
+    const p = pendingTeachRef.current;
+    if (!p) return;
+    setPendingTeach(null);
+    void startTeach(p.trigger, 'confidence failure');
+  }
+
+  function declinePendingTeach() {
+    if (!pendingTeachRef.current) return;
+    setPendingTeach(null);
+    respond('Okay. Say a command when you are ready.');
+  }
 
   /* ---------------- Heard phrases ---------------- */
 
@@ -459,15 +1270,111 @@ export default function App() {
       return;
     }
     if (pausedRef.current) return;
+
     if (isStopPhrase(text)) {
       handleStop();
       return;
     }
+
+    // After a low-confidence failure Parachute waits for an answer: agreement starts teach mode.
+    // A clear new command runs as usual. Any other answer drops the offer and waits for a command.
+    if (pendingTeachRef.current) {
+      const pending = pendingTeachRef.current;
+      if (isAgreementPhrase(text)) {
+        setPendingTeach(null);
+        void startTeach(pending.trigger, 'confidence failure');
+        return;
+      }
+      setPendingTeach(null);
+      const next = planCommand(text, { skills: skillsRef.current });
+      const normNext = normText(text);
+      const isKnownCommand =
+        (!!next.plan && next.plan.confidence >= COMMAND_CONFIDENCE) ||
+        !!parseTeachRequest(text) ||
+        isListSkillsPhrase(text) ||
+        isImportSkillPhrase(text) ||
+        normNext === 'open skill folder' ||
+        normNext === 'show skill folder';
+      if (!isKnownCommand) {
+        respond('Okay. Say a command when you are ready.');
+        return;
+      }
+      // Fall through so the new command runs.
+    }
+
+    const stage = teachStageRef.current;
+    const norm = normText(text);
+    if (stage !== 'idle') {
+      if (isStopWorkflowPhrase(text)) {
+        cancelTeach('Teaching stopped.');
+        return;
+      }
+      if (stage === 'waiting') {
+        if (isWaitContinuePhrase(text)) {
+          continueFromWait('voice');
+        } else {
+          respond('Still waiting for Freebuff. Say "I have Freebuff" when you are signed up, or say "stop" to cancel.');
+        }
+        return;
+      }
+      if (stage === 'recording') {
+        handleRecordingSpeech(text);
+        return;
+      }
+      if (stage === 'copy' || stage === 'review') {
+        if (START_RECORDING_PHRASES.has(norm)) {
+          startRecording();
+        } else if (isImportSkillPhrase(text)) {
+          if (norm === 'open skill folder' || norm === 'show skill folder') {
+            void bridge?.openSkillsFolder();
+            respond('Opened the skills folder.');
+          } else {
+            void importSkillByVoice();
+          }
+        } else if (/^(?:open|show)\s+freebuff$/.test(norm)) {
+          reopenFreebuff();
+        } else {
+          respond('Use the Teach window, or say "record workflow". Say "stop" to close teach mode.');
+        }
+        return;
+      }
+    }
+
+    if (isListSkillsPhrase(text)) {
+      const list = skillsRef.current;
+      if (!list.length) {
+        respond('No skills are installed yet. Say "teach parachute a new task" to make one.');
+      } else {
+        respond(
+          `Installed skills: ${list
+            .slice(0, 8)
+            .map((s) => `"${s.name}" (say "${s.phrases[0]}", ${s.steps.length} step${s.steps.length === 1 ? '' : 's'})`)
+            .join('; ')}.`,
+        );
+      }
+      return;
+    }
+    if (norm === 'open skill folder' || norm === 'show skill folder') {
+      void bridge?.openSkillsFolder();
+      respond('Opened the skills folder.');
+      return;
+    }
+    if (isImportSkillPhrase(text)) {
+      void importSkillByVoice();
+      return;
+    }
+
+    const teachReq = parseTeachRequest(text);
+    if (teachReq) {
+      void startTeach(teachReq.task, 'voice');
+      return;
+    }
+
     void runPlan(text);
   }
   handleSpeechRef.current = handleSpeech;
 
-  /* ---------------- Wiring: speech, reader, scale ---------------- */
+  /* ---------------- Wiring: speech, reader, scale, teach events, tray ---------------- */
 
   useEffect(() => {
     const b = bridge;
@@ -480,6 +1387,19 @@ export default function App() {
       else if (ev.type === 'result' && ev.text) handleSpeechRef.current(ev.text, ev.confidence);
     });
     const offReader = b.onReader((s) => setReader(s));
+    const offTeach = b.onTeachEvent((ev) => teachEventRef.current(ev));
+    const offOverlayTeach = b.onOverlayTeachAction((ev) => overlayActionRef.current(ev));
+    const offTray = b.onTray((ev) => {
+      if (!ev) return;
+      if (ev.type === 'teach') {
+        if (teachStageRef.current === 'idle') void startTeachRef.current('', 'tray');
+        else if (teachStageRef.current === 'copy' || teachStageRef.current === 'review') void b.teachShow();
+        else if (teachStageRef.current === 'waiting') respond('Still waiting for Freebuff. Say "I have Freebuff" or say "stop" to cancel.');
+      } else if (ev.type === 'toggle-pause') {
+        if (pausedRef.current) resumeListening();
+        else pauseListening();
+      }
+    });
     b.speechStatus().then(
       (s) => {
         if (!alive) return;
@@ -507,12 +1427,34 @@ export default function App() {
       },
       () => {},
     );
+    b.skillsList().then(
+      (r) => {
+        if (alive && r.ok) {
+          setSkills(r.skills);
+          pushTeachUi();
+        }
+      },
+      () => {},
+    );
     return () => {
       alive = false;
       offSpeech();
       offReader();
+      offTeach();
+      offOverlayTeach();
+      offTray();
+      if (waitTimerRef.current !== null) window.clearTimeout(waitTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    bridge?.traySetPaused(paused);
+  }, [paused]);
+
+  // Keep the Teach window and overlay capture in sync with draft, stage, skills and status.
+  useEffect(() => {
+    pushTeachUi();
+  }, [teachStage, draft, skills, recordingStatus]);
 
   /* ---------------- Automated self-test (only with PA_SELFTEST=1) ---------------- */
 
@@ -533,7 +1475,43 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, []);
 
-  /* ---------------- Test hook + smoke reader test (only with PA_READER_TEST=1) ---------------- */
+  /* ---------------- Test hook (only with PA_READER_TEST=1) ---------------- */
+
+  const actionIds: string[] = [];
+  if (teachStage === 'waiting') actionIds.push('teach.open', 'teach.continue', 'teach.stop');
+  else if (teachStage !== 'idle') actionIds.push('teach.stop');
+  else if (pendingTeach) actionIds.push('teach.accept', 'teach.decline');
+
+  snapshotRef.current = {
+    busy,
+    caption,
+    reply,
+    heard,
+    paused,
+    speech: speech.state,
+    reader: reader?.state ?? 'idle',
+    lastTarget: lastTargetRef.current,
+    teachStage,
+    pendingTeach,
+    actions: actionIds,
+    teach: {
+      stage: teachStage,
+      draft:
+        teachStage === 'idle'
+          ? null
+          : { ...draft, phrases: [...draft.phrases], steps: [...draft.steps] },
+      steps: teachStage === 'idle' ? [] : [...draft.steps],
+      stepLabels: teachStage === 'idle' ? [] : draft.steps.map(stepLabelForSkill),
+      template: teachStage === 'idle' ? '' : buildFreebuffPrompt(draft, skills),
+      skills: skills.map((s) => ({ id: s.id, name: s.name, phrases: [...s.phrases], steps: s.steps.length, source: s.source })),
+      wait: waitInfo,
+      waitCaption,
+      recordingStatus,
+      lastOpenedUrl: lastOpenedUrlRef.current,
+      overlayActive: overlayTeachActiveRef.current,
+      overlayState: lastOverlayRef.current,
+    },
+  };
 
   useEffect(() => {
     const b = bridge;
@@ -542,13 +1520,13 @@ export default function App() {
       command: async (text) => {
         await runPlanRef.current(text);
         await sleep(80);
-        return snapshotRef.current;
+        return snapshotRef.current!;
       },
       speech: (text, confidence) => {
         handleSpeechRef.current(text, confidence);
-        return snapshotRef.current;
+        return snapshotRef.current!;
       },
-      state: () => snapshotRef.current,
+      state: () => snapshotRef.current!,
     };
     (window as unknown as { __paTest?: TestHook }).__paTest = hook;
     return () => {
@@ -585,7 +1563,8 @@ export default function App() {
   const speechState = speech.state;
   const readerState = reader?.state ?? 'idle';
   const readerFlag = readerState === 'ready' ? 'true' : readerState === 'error' ? 'error' : 'false';
-  let phase: 'starting' | 'listening' | 'working' | 'paused' | 'error';
+  const teaching = teachStage !== 'idle';
+  let phase: 'starting' | 'listening' | 'working' | 'paused' | 'error' | 'teaching';
   let statusText: string;
   let subText: string;
   if (!bridge) {
@@ -600,6 +1579,18 @@ export default function App() {
     phase = 'paused';
     statusText = 'Paused';
     subText = 'Say "start listening" or press Resume.';
+  } else if (teaching) {
+    phase = 'teaching';
+    if (teachStage === 'waiting') {
+      statusText = 'Waiting for Freebuff…';
+      subText = clip(waitCaption || 'Opening Freebuff in your browser…', 88);
+    } else if (teachStage === 'recording') {
+      statusText = 'Recording workflow…';
+      subText = clip(recordingStatus || 'Click an area on screen, or speak a step.', 88);
+    } else {
+      statusText = 'Teach with Freebuff';
+      subText = 'Use the Teach window, or say "record workflow".';
+    }
   } else if (busy) {
     phase = 'working';
     statusText = 'Working…';
@@ -617,6 +1608,22 @@ export default function App() {
     ? 'Voice control runs in the installed Parachute app.'
     : `Say "help" for examples.${readerState === 'ready' ? '' : readerState === 'error' ? ' OCR is not ready.' : ' OCR is still loading.'}`;
 
+  const actions: PopupAction[] = [];
+  if (teachStage === 'waiting') {
+    actions.push(
+      { id: 'teach.open', label: 'Open link again', onClick: () => reopenFreebuff() },
+      { id: 'teach.continue', label: 'I have Freebuff', primary: true, onClick: () => continueFromWait('button') },
+      { id: 'teach.stop', label: 'Stop', onClick: () => handleStop() },
+    );
+  } else if (teachStage !== 'idle') {
+    actions.push({ id: 'teach.stop', label: 'Stop', onClick: () => handleStop() });
+  } else if (pendingTeach) {
+    actions.push(
+      { id: 'teach.accept', label: 'Yes, teach this task', primary: true, onClick: () => acceptPendingTeach() },
+      { id: 'teach.decline', label: 'Not now', onClick: () => declinePendingTeach() },
+    );
+  }
+
   return (
     <div
       className="pa-pop"
@@ -625,6 +1632,8 @@ export default function App() {
       data-speech={speechState}
       data-reader={readerState}
       data-paused={paused ? 'true' : 'false'}
+      data-teach={teachStage}
+      data-pending-teach={pendingTeach ? 'true' : 'false'}
     >
       <div
         className="pa-pop-top"
@@ -689,6 +1698,22 @@ export default function App() {
       {heard ? (
         <div className="pa-pop-heard" data-pa="popup.heard">
           “{clip(heard, 72)}”
+        </div>
+      ) : null}
+
+      {actions.length ? (
+        <div className="pa-pop-acts" data-pa="popup.actions">
+          {actions.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              data-pa={a.id}
+              className={a.primary ? 'is-primary' : ''}
+              onClick={a.onClick}
+            >
+              {a.label}
+            </button>
+          ))}
         </div>
       ) : null}
 

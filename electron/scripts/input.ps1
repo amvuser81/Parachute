@@ -117,33 +117,107 @@ public static class PaWin {
   public static bool Gone(IntPtr h) {
     return h == IntPtr.Zero || !IsWindow(h) || !IsWindowVisible(h);
   }
-  public static string Focus(string q) {
-    IntPtr best = FindWindow(q);
-    if (best == IntPtr.Zero) return "";
-    if (IsIconic(best)) ShowWindow(best, 9);
-    SetForegroundWindow(best);
-    if (!IsFront(best)) {
-      SwitchToThisWindow(best, true);
-      System.Threading.Thread.Sleep(160);
+  static void BringFront(IntPtr h) {
+    if (IsIconic(h)) ShowWindow(h, 9);
+    SetForegroundWindow(h);
+    if (!IsFront(h)) {
+      SwitchToThisWindow(h, true);
+      System.Threading.Thread.Sleep(120);
     }
-    if (!IsFront(best)) {
+    if (!IsFront(h)) {
       IntPtr fg = GetForegroundWindow();
       uint fgPid;
       uint fgThread = GetWindowThreadProcessId(fg, out fgPid);
       uint me = GetCurrentThreadId();
       AttachThreadInput(me, fgThread, true);
-      SetForegroundWindow(best);
-      BringWindowToTop(best);
+      SetForegroundWindow(h);
+      BringWindowToTop(h);
       AttachThreadInput(me, fgThread, false);
-      System.Threading.Thread.Sleep(140);
+      System.Threading.Thread.Sleep(120);
     }
-    if (!IsFront(best)) {
+    if (!IsFront(h)) {
       keybd_event(0x12, 0, 0, UIntPtr.Zero);
-      SetForegroundWindow(best);
+      SetForegroundWindow(h);
       keybd_event(0x12, 0, 2, UIntPtr.Zero);
-      System.Threading.Thread.Sleep(100);
+      System.Threading.Thread.Sleep(90);
     }
+  }
+  public static string Focus(string q) {
+    IntPtr best = FindWindow(q);
+    if (best == IntPtr.Zero) return "";
+    BringFront(best);
     return IsFront(best) ? ("ok:" + Title(best)) : ("err:" + Title(best));
+  }
+  public static IntPtr[] VisibleSnapshot() {
+    // Include minimized windows too: a launch can restore an old window, and that
+    // old window must never be mistaken for the newly launched app window.
+    var list = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      string title = Title(h);
+      if (title.Length == 0) return true;
+      string cn = ClassOf(h);
+      if (cn == "Progman" || cn == "WorkerW" || cn == "Shell_TrayWnd" || cn == "Shell_SecondaryTrayWnd" || cn == "Xaml_WindowedPopupClass") return true;
+      RECT r;
+      if (!GetWindowRect(h, out r)) return true;
+      if ((r.R - r.L) < 120 || (r.B - r.T) < 80) return true;
+      list.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+  }
+  static string ProcName(IntPtr h) {
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    try { return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { return ""; }
+  }
+  // Wait for the window of a newly launched app, then bring it to the front.
+  // This avoids typing into the old window while the new app is still opening.
+  public static string WaitNewWindow(IntPtr[] before, string query, int timeoutMs) {
+    string q = (query ?? "").Trim().ToLowerInvariant();
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    IntPtr candidate = IntPtr.Zero;
+    while (sw.ElapsedMilliseconds < timeoutMs) {
+      if (candidate == IntPtr.Zero || Gone(candidate)) {
+        candidate = IntPtr.Zero;
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+          if (!IsWindowVisible(h) || IsIconic(h)) return true;
+          if (Array.IndexOf(before, h) >= 0) return true;
+          string title = Title(h);
+          if (title.Length == 0) return true;
+          string cn = ClassOf(h);
+          if (cn == "Progman" || cn == "WorkerW" || cn == "Shell_TrayWnd" || cn == "Shell_SecondaryTrayWnd" || cn == "Xaml_WindowedPopupClass" || cn == "Windows.UI.Core.CoreWindow" || cn == "IME" || cn == "MSCTFIME UI") return true;
+          RECT r;
+          if (!GetWindowRect(h, out r)) return true;
+          if ((r.R - r.L) < 160 || (r.B - r.T) < 100) return true;
+          if (q.Length == 0) return true;
+          string pn = ProcName(h);
+          string tl = title.ToLowerInvariant();
+          bool match = pn == q || pn.IndexOf(q) >= 0 || tl.IndexOf(q) >= 0;
+          if (q == "calc" && (pn.IndexOf("calculator") >= 0 || tl.IndexOf("calculator") >= 0)) match = true;
+          if (match) { found = h; return false; }
+          return true;
+        }, IntPtr.Zero);
+        candidate = found;
+      }
+      if (candidate != IntPtr.Zero) {
+        // A new window can be visible before Windows lets it take the foreground.
+        // Keep checking until it is really in front twice in a row before we type.
+        BringFront(candidate);
+        System.Threading.Thread.Sleep(140);
+        if (IsFront(candidate)) {
+          System.Threading.Thread.Sleep(160);
+          if (IsFront(candidate)) return "ok:" + Title(candidate);
+        }
+        System.Threading.Thread.Sleep(40);
+      } else {
+        System.Threading.Thread.Sleep(55);
+      }
+    }
+    // Never fall back to an old window that merely matches the app name.
+    // A chain must stop instead of typing into the wrong window.
+    return "";
   }
   static bool IsFront(IntPtr h) {
     IntPtr fg = GetForegroundWindow();
@@ -239,9 +313,14 @@ while ($true) {
       'type' {
         $text = [string]$cmd.text
         if ($text.Length -gt 0) {
-          Set-Clipboard -Value $text
-          Start-Sleep -Milliseconds 80
+          $set = $false
+          for ($try = 0; $try -lt 4 -and -not $set; $try++) {
+            try { Set-Clipboard -Value $text -ErrorAction Stop; $set = $true } catch { Start-Sleep -Milliseconds 90 }
+          }
+          if (-not $set) { Emit @{ id = $id; ok = $false; error = 'The clipboard is busy. Try again.' }; continue }
+          Start-Sleep -Milliseconds 110
           [System.Windows.Forms.SendKeys]::SendWait('^v')
+          Start-Sleep -Milliseconds 50
         }
         Emit @{ id = $id; ok = $true }
       }
@@ -317,14 +396,34 @@ while ($true) {
           Emit @{ id = $id; ok = $true; target = $t; kind = 'folder' }
           continue
         }
-        if ($sites.ContainsKey($t)) { $t = $sites[$t] }
-        elseif ($apps.ContainsKey($t)) { $t = $apps[$t] }
+        $before = $null
+        $query = ''
+        if ($sites.ContainsKey($t)) {
+          $t = $sites[$t]
+        } elseif ($apps.ContainsKey($t)) {
+          $before = [PaWin]::VisibleSnapshot()
+          $query = $t
+          $t = $apps[$t]
+        } elseif ($t -notmatch '^https?://' -and $t -notmatch '^(ms-settings|ms-windows-store|ms-photos|ms-clock|outlookcal|outlookmail|spotify|whatsapp|discord|msteams|xbox|steam):') {
+          $before = [PaWin]::VisibleSnapshot()
+          $query = [System.IO.Path]::GetFileNameWithoutExtension($t).ToLower()
+          if ($query -eq 'calc') { $query = 'calc' }
+        }
         if ($t -match '^https?://' -or $t -match '^(ms-settings|ms-windows-store|ms-photos|ms-clock|outlookcal|outlookmail|spotify|whatsapp|discord|msteams|xbox|steam):') {
           Start-Process $t
         } elseif ($t -match '^[a-z0-9 ./_\\:-]+$') {
           try { Start-Process $t -ErrorAction Stop } catch { throw "Could not open $t" }
         } else { throw "Could not open $t" }
-        Emit @{ id = $id; ok = $true; target = $t }
+        if ($null -ne $before -and $query.Length -gt 0) {
+          $r = [PaWin]::WaitNewWindow($before, $query, 5000)
+          if ($r.StartsWith('ok:')) {
+            Emit @{ id = $id; ok = $true; target = $t; title = $r.Substring(3); waited = $true }
+          } else {
+            Emit @{ id = $id; ok = $false; target = $t; waited = $false; error = "I opened $t, but I could not confirm that its window came to the front. No keys or text were sent. Check the screen and try again." }
+          }
+        } else {
+          Emit @{ id = $id; ok = $true; target = $t }
+        }
       }
       'screenshot' {
         $dir = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Parachute'

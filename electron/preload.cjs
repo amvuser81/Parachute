@@ -9,7 +9,7 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.6',
+  version: process.env.PA_VERSION || '0.0.7',
   selftest: process.env.PA_SELFTEST === '1',
   readertest: process.env.PA_READER_TEST === '1',
   smoke: process.env.PA_SMOKE === '1',
@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('parachute', {
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
   quit: () => ipcRenderer.send('app:quit'),
   moveWindow: (x, y) => ipcRenderer.send('window:move', { x, y }),
+  log: (msg) => ipcRenderer.send('app:log', String(msg)),
 
   // Overlay window
   overlayShow: () => ipcRenderer.invoke('overlay:show'),
@@ -45,4 +46,32 @@ contextBridge.exposeInMainWorld('parachute', {
   readerLoad: () => ipcRenderer.invoke('reader:load'),
   readerRead: (options) => ipcRenderer.invoke('reader:read', options),
   onReader: (cb) => subscribe('reader:event', cb),
+
+  // Teach Parachute new tasks with Freebuff
+  freebuffOpen: () => ipcRenderer.invoke('freebuff:open'),
+  freebuffProbe: () => ipcRenderer.invoke('freebuff:probe'),
+  skillsList: () => ipcRenderer.invoke('skills:list'),
+  saveSkill: (skill) => ipcRenderer.invoke('skills:save', skill),
+  importSkillDialog: () => ipcRenderer.invoke('skills:import-dialog'),
+  openSkillsFolder: () => ipcRenderer.invoke('skills:open-folder'),
+
+  teachShow: () => ipcRenderer.invoke('teach:show'),
+  teachHide: () => ipcRenderer.invoke('teach:hide'),
+  teachClose: () => ipcRenderer.invoke('teach:close'),
+  teachSetState: (state) => ipcRenderer.send('teach:set-state', state),
+  teachGetState: () => ipcRenderer.invoke('teach:get-state'),
+  onTeachState: (cb) => subscribe('teach:state', cb),
+  teachAction: (action) => ipcRenderer.send('teach:action', action),
+  onTeachEvent: (cb) => subscribe('teach:event', cb),
+
+  // Teach overlay capture mode
+  overlayTeachSet: (state) => ipcRenderer.send('overlay:teachstate', state),
+  onOverlayTeach: (cb) => subscribe('overlay:teachstate', cb),
+  sendTeachClick: (payload) => ipcRenderer.send('overlay:teachclick', payload),
+  sendTeachAction: (payload) => ipcRenderer.send('overlay:teachaction', payload),
+  onOverlayTeachAction: (cb) => subscribe('overlay:teach-event', cb),
+
+  // Tray menu events
+  onTray: (cb) => subscribe('tray:event', cb),
+  traySetPaused: (paused) => ipcRenderer.send('tray:paused', !!paused),
 });
