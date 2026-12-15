@@ -32,7 +32,7 @@ Parachute is an independent build. It copies the feature set of a desktop comput
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-1.0.0.exe](https://github.com/amvuser81/Parachute/releases/download/v1.0.0/Parachute-Setup-1.0.0.exe) (82 MB).
+1. Download the installer: [Parachute-Setup-1.0.0.exe](https://github.com/amvuser81/Parachute/releases/download/v1.0.0/Parachute-Setup-1.0.0.exe) (88 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu.
 
@@ -41,7 +41,7 @@ The installer is per-user, so it does not need administrator rights. The build i
 - Repository: https://github.com/amvuser81/Parachute
 - Release page: https://github.com/amvuser81/Parachute/releases/tag/v1.0.0
 - Direct download: https://github.com/amvuser81/Parachute/releases/download/v1.0.0/Parachute-Setup-1.0.0.exe
-- SHA-256: `1be485ce6e877f16d079aa950b543509cb2f5b6e5bd7d5ef20bfa1f20be90604`
+- SHA-256: `8bc407f7a3cbb30961835e1860ddf3fad6d1f5e03f7f9eda60e03e25bf8c3c65` (size 88,052,723 bytes)
 
 Build the installer from source with `npm install` then `npm run dist`.
 
