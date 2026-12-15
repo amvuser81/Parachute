@@ -9,7 +9,7 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '1.0.0',
+  version: process.env.PA_VERSION || '0.0.1',
   selftest: process.env.PA_SELFTEST === '1',
   livetest: process.env.PA_LIVE_TEST === '1',
 
