@@ -34,16 +34,16 @@ Parachute is an independent project. All of its code and its interface are its o
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.9.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.9/Parachute-Setup-0.0.9.exe) (88 MB).
+1. Download the installer: [Parachute-Setup-0.0.10.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.10/Parachute-Setup-0.0.10.exe) (88 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu. The popup appears in the bottom-right corner with a tray icon and starts listening.
 
 The installer is per-user, so it does not need administrator rights. The build is signed with a self-signed certificate for amvuser81, so Windows may still show a SmartScreen warning: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.9
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.9/Parachute-Setup-0.0.9.exe
-- SHA-256: `9d4365ad82d7241a8aa44f9807b56ddaacb6fdcb62c57a8ec6bfd12acaba66f9` (size 88186824 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.10
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.10/Parachute-Setup-0.0.10.exe
+- SHA-256: `d70fe9acac63ada2a88c5f61551b179ea086af84ef38b9c35bdc68bac5e90c79` (size 88252152 bytes)
 - Teach with Freebuff, skill format and confidence scores: [docs/TEACHING.md](docs/TEACHING.md)
 - Freebuff skill-writing instructions: [docs/FREEBUFF_SKILLS.md](docs/FREEBUFF_SKILLS.md)
 - Log fields, test flags and troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
