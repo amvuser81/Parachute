@@ -31,7 +31,14 @@ There is also a development console output with the same lines, prefixed with `[
 | `teach stage: none -> idle` | Renderer connected and sent its first teach state. |
 | `screen reader ready in N ms` | Windows OCR started. Time is the warm-up. |
 | `screen reader error: ...` / `screen reader exited` | OCR helper failed or stopped. |
-| `voice helper error: ...` / `voice helper exited unexpectedly` | Windows speech helper failed or stopped. |
+| `voice helper error: ...` / `voice helper exited unexpectedly code=N` | The local Whisper server failed or stopped. Check `whisper/whisper-server.exe` in the project (or `resources\whisper` in the installed app) and the model files, or reinstall Parachute. |
+| `voice ready (whisper local, model=tiny.en-q5_1, threads=N)` | The bundled Whisper server loaded the model and is ready on its local loopback port. |
+| `[app] voice mic: <name>` | The popup opened this microphone. Use **Mic** in the popup to pick another input. Automatic skips virtual inputs such as Steam Streaming Microphone when a physical microphone exists. |
+| `[app] voice mic pick: <name>` / `[app] voice mic pick: automatic` | You chose a microphone from the popup picker, or switched back to Automatic. The choice is saved for the next launch. |
+| `[app] voice mic pick updated: <name>` | The saved microphone got a new Windows ID, so Parachute found it by name, opened it and saved the new ID. |
+| `[app] voice mic pick reset: saved microphone unavailable, using automatic` | The saved microphone could not open (unplugged or busy), so the popup switched back to Automatic and logged the microphone it opened. |
+| `[app] voice heard "<text>" (N ms)` | Whisper transcribed a spoken command and the popup sent it to the command planner. N is the local transcription time in milliseconds. |
+| `[app] voice transcribe failed: ...` / `[app] voice capture error: ...` | Microphone capture or local transcription failed. The popup shows **Voice is not ready** and **Retry**. |
 | `[app] plan start source=built-in\|skill:<id> confidence=0.75..1.00 steps=N phrase="..."` | A task started, with the plan source, confidence and step count. |
 | `[app] task done: phrase="..." reply="..."` | Task finished and the reply that was shown. |
 | `[app] task blocked before start: confidence 0.00 < 0.75 (no command pattern matched)` | Phrase confidence was too low. Parachute showed the failure reply and teach offer. |
@@ -85,12 +92,14 @@ There is also a development console output with the same lines, prefixed with `[
 
 ### Voice is not ready
 
-Popup shows **Voice is not ready** with **Retry**. The log has `voice helper error` or `voice helper exited unexpectedly`.
+Popup shows **Voice is not ready** with **Retry**. The log has `voice capture error`, `voice transcribe failed`, `voice helper error` or `voice helper exited unexpectedly`.
 
-- Check the microphone is connected and not used only by another app.
-- Open **Settings > Time & language > Speech** and install the speech language for Windows.
+- Look at the log line near the error. A microphone permission error means Windows blocked microphone access for desktop apps: open **Settings > Privacy & security > Microphone**, turn on microphone access and **Let desktop apps access your microphone**, then select **Retry**.
+- Check the microphone is connected and not used only by another app. If the log says `Microphone is busy or not working`, close other apps that use the microphone.
+- The log line `voice mic: <name>` shows which microphone Parachute opened. If it is a virtual device such as Steam Streaming Microphone, open **Settings > System > Sound > Input** and choose your real microphone as the default input, then select **Retry**. Parachute also tries to skip known virtual inputs.
+- Whisper needs no Windows speech language pack. If the log says `The Whisper voice files are missing.` or `Whisper did not start in time`, reinstall Parachute; the installer includes the Whisper engine and English model.
+- If transcription is slow, your CPU is busy or the command was long. The popup shows **Transcribing…** until it finishes; wait for the reply before the next command.
 - Select **Retry** or restart Parachute.
-- If the log says `The voice helper script is missing.`, reinstall Parachute; the helper scripts are copied to `%APPDATA%\Parachute\scripts` at launch.
 
 ### OCR or "find / click" fails
 
@@ -231,11 +240,11 @@ Importing a skill with the same `id` replaces it in place. `skills: saved ... so
 | `PA_TEST_HOOKS=<path>` | Loads a main-process test hook module. `tests/ocr-e2e.mjs` points it to `tests/ocr-e2e-hooks.cjs`; normal runs load nothing. |
 | `PA_TEST_OCR=mismatch` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns the text `Simulated mismatch`. Tests the OCR check failure path and teach offer. |
 | `PA_TEST_OCR=error` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns `Simulated OCR check failure`. Tests the unavailable-check path. |
-| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt a test. |
+| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. With the test hook module loaded, Whisper and real microphone capture are skipped so microphone audio cannot interrupt a test. |
 | `PA_OCR_FIXTURE=1` | With the test hook module loaded, opens the rendered OCR test fixture window (`tests/ocr-fixture.html`) and enables its after-read label swap hook. Used by `tests/ocr-e2e.mjs` only. |
 | `PA_OCR_E2E=real\|unavailable\|dpi` | With the test hook module loaded, runs the main-process OCR end-to-end driver (`tests/ocr-e2e-main.cjs`) and exits. Used by `tests/ocr-e2e.mjs` only. |
 | `PA_USER_DATA=<folder>` | Read by `tests/ocr-e2e-hooks.cjs`: uses a separate user-data folder for the run. Used by the self-test and OCR end-to-end tests so real skills and logs are not changed. |
-| `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt the run. |
+| `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. With the test hook module loaded, Whisper and real microphone capture are skipped so microphone audio cannot interrupt the run. |
 
 Self-test from the project folder:
 
@@ -245,7 +254,7 @@ PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 
 Look for `SELFTEST_PASS` and the check count. A failure prints `[selftest] FAIL <name>`.
 
-Full tests from the project folder (builds first, then runs the self-test and the real OCR end-to-end scenarios):
+Full tests from the project folder (builds first, then runs the self-test, the local Whisper transcription check and the real OCR end-to-end scenarios):
 
 ```bash
 npm test
@@ -266,6 +275,7 @@ With a test build (`npm run build:test`), `PA_READER_TEST=1` and `--remote-debug
 
 - `window.parachute.appInfo()` returns version, whether packaged, `tray`, `skillsWatcher`, `skillsDir`, `userData`, `logPath`, `lastExternalUrl`, and `trayTooltip`.
 - `window.parachute.clipboardWrite(text)` writes text to the Windows clipboard through the main process and returns `{ ok, error? }`.
+- `window.parachute.micGet()` returns the saved microphone choice `{ ok, deviceId, label }` from `%APPDATA%\Parachute\mic.json`. `window.parachute.micSet({ deviceId, label })` saves it; an empty `deviceId` returns to Automatic.
 - `window.parachute.readerRead({ words: true })` reads the screen and returns OCR lines and word boxes. `window.parachute.readerVerify({ x, y, w, h })` runs the second OCR pass on a screen-pixel rectangle and returns `{ ok, text, lines, ms, verifyMs, scale, inverted }`, with word boxes mapped back to screen pixels. `__paTest.verifyProbe(text, dx, dy)` runs the real secondary check on a real crop with an optionally shifted first box; the OCR end-to-end test uses it to prove the position check rejects a moved hit.
 - `__paTest.state()` returns the popup state: `busy`, `reply`, `heard`, `teachStage`, `pendingTeach`, `actions`, `lastSpoken`, and `teach` (`skillsDir`, `stage`, `draft`, `steps`, `template`, `skills`, `wait`, `waitCaption`, `recordingStatus`, `mission`, `clipboardMsg`, `lastOpenedUrl`, `overlayActive`, `overlayState`).
 - To test direct skill writes and the mission wait, start teach mode, confirm the clipboard holds the `/mission` template, then write a valid schema 1 skill JSON file with the draft `id` into `skillsDir` from another process. Watch `__paTest.state()` for `teach.mission.status === 'finished'`, the reply starting with `Freebuff finished.`, `lastSpoken`, and the log lines `teach: freebuff mission finished`, `skills: changed`, and `say [test]` (with `PA_TEST_SAY=1`).
@@ -280,4 +290,4 @@ With a test build (`npm run build:test`), `PA_READER_TEST=1` and `--remote-debug
 
 ## Privacy of the log
 
-The log stays on this computer at `%APPDATA%\Parachute\logs`. It stores recognized command phrases, replies, confidence scores, skill names and ids, audible confirmation text, and error messages. It does not record microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. Delete `parachute.log` and `parachute.log.old` at any time; Parachute creates a new log at the next action.
+The log stays on this computer at `%APPDATA%\Parachute\logs`. It stores the chosen microphone name, recognized command phrases, transcription times, replies, confidence scores, skill names and ids, audible confirmation text, and error messages. It does not record microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. Delete `parachute.log` and `parachute.log.old` at any time; Parachute creates a new log at the next action.

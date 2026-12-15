@@ -18,6 +18,7 @@ import {
   type ReaderVerifyResult,
   type SkillsChangedEvent,
   type SpeechStatus,
+  type SpeechTranscribeResult,
 } from './lib/native';
 import { checkOcrTarget, verifyReaderLines, type VerifiedLinesResult } from './lib/ocrCheck';
 import {
@@ -68,9 +69,20 @@ import {
   type TeachUiState,
   type WaitInfo,
 } from './lib/teach';
+import {
+  VoiceCapture,
+  cleanTranscript,
+  isLikelyWhisperNoise,
+  isVirtualMicLabel,
+  pickableMicrophones,
+  type MicDeviceLike,
+  type VoicePhase,
+} from './lib/voice';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 const uid = (p = 'i') => `${p}-${Math.random().toString(36).slice(2, 9)}-${Date.now().toString(36)}`;
+type SavedMic = { deviceId: string; label: string };
+const EMPTY_MIC: SavedMic = { deviceId: '', label: '' };
 
 type Target = { kind: 'hit'; text: string } | { kind: 'point'; x: number; y: number };
 
@@ -124,6 +136,13 @@ const START_RECORDING_PHRASES = new Set([
 
 export default function App() {
   const [speech, setSpeech] = useState<SpeechStatus>({ state: 'idle' });
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>('listening');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [micLabel, setMicLabel] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [preferredMic, setPreferredMic] = useState<SavedMic>(EMPTY_MIC);
+  const [microphones, setMicrophones] = useState<MicDeviceLike[]>([]);
+  const [micPickerOpen, setMicPickerOpen] = useState(false);
   const [reader, setReader] = useState<ReaderStatus | null>(null);
   const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -163,6 +182,9 @@ export default function App() {
   const lastTargetRef = useRef<Target | null>(null);
   const runPlanRef = useRef<(text: string) => Promise<string>>(async () => '');
   const handleSpeechRef = useRef<(text: string, confidence?: number) => void>(() => {});
+  const startVoiceRef = useRef<(() => void) | null>(null);
+  const preferredMicRef = useRef<SavedMic>(EMPTY_MIC);
+  const micTouchedRef = useRef(false);
   const startTeachRef = useRef<(trigger?: string, source?: string) => Promise<void>>(async () => {});
   const teachEventRef = useRef<(ev: TeachAction | { type: string; [key: string]: unknown }) => void>(() => {});
   const skillsChangedRef = useRef<(ev: SkillsChangedEvent) => void>(() => {});
@@ -406,17 +428,67 @@ export default function App() {
     respond('Listening again.');
   }
 
+  function refreshMicrophones() {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return Promise.resolve();
+    return navigator.mediaDevices.enumerateDevices().then(
+      (raw) => {
+        setMicrophones(
+          pickableMicrophones(raw.filter((d) => d.kind === 'audioinput').map((d) => ({ deviceId: d.deviceId, label: d.label }))),
+        );
+      },
+      () => {},
+    );
+  }
+
+  function toggleMicPicker() {
+    if (micPickerOpen) {
+      setMicPickerOpen(false);
+      return;
+    }
+    void refreshMicrophones();
+    setMicPickerOpen(true);
+  }
+
+  function selectMicrophone(deviceId: string) {
+    const id = deviceId || '';
+    const picked = id ? microphones.find((d) => d.deviceId === id) : null;
+    const next: SavedMic = { deviceId: id, label: picked ? picked.label : '' };
+    const prev = preferredMicRef.current.deviceId;
+    micTouchedRef.current = true;
+    preferredMicRef.current = next;
+    setPreferredMic(next);
+    setMicPickerOpen(false);
+    if (bridge) {
+      void bridge.micSet(next).catch(() => {});
+      bridge.log(`voice mic pick: ${id ? clip(next.label || id, 80) : 'automatic'}`);
+    }
+    if (id === prev) return;
+    setVoiceError(null);
+    setMicLevel(0);
+    startVoiceRef.current?.();
+  }
+
   function retrySpeech() {
     if (!bridge) return;
+    setVoiceError(null);
+    setMicLevel(0);
     setSpeech({ state: 'starting', error: null });
     bridge.speechStart().then(
       (res) => {
-        if (!res.ok) setSpeech({ state: 'error', error: res.error ?? 'Voice could not start.' });
+        if (!res.ok) {
+          setSpeech({ state: 'error', error: res.error ?? 'Voice could not start.' });
+          return;
+        }
+        bridge?.speechStatus().then(
+          (s) => setSpeech(s),
+          () => {},
+        );
       },
       (err: unknown) => {
         setSpeech({ state: 'error', error: err instanceof Error ? err.message : 'Voice could not start.' });
       },
     );
+    startVoiceRef.current?.();
   }
 
   function cancelRun(keepOverlay = false) {
@@ -1688,6 +1760,118 @@ export default function App() {
     };
   }, []);
 
+  /* Microphone capture and local Whisper transcription. Tests keep the real microphone off. */
+  useEffect(() => {
+    const b = bridge;
+    if (!b || b.selftest || b.readertest) return;
+    let disposed = false;
+    let active = false;
+    let capture: VoiceCapture | null = null;
+    const stop = () => {
+      active = false;
+      if (capture) {
+        capture.stop();
+        capture = null;
+      }
+    };
+    const start = () => {
+      if (disposed) return;
+      stop();
+      active = true;
+      setMicPickerOpen(false);
+      setVoiceError(null);
+      setVoicePhase('starting');
+      setMicLevel(0);
+      const vc = new VoiceCapture({
+        deviceId: preferredMicRef.current.deviceId,
+        deviceLabel: preferredMicRef.current.label,
+        onMic: (label) => {
+          if (!active) return;
+          setMicLabel(label);
+          b.log(`voice mic: ${clip(label, 80)}`);
+        },
+        onDevices: (devices) => {
+          if (active) setMicrophones(devices);
+        },
+        onPreferredResolved: (deviceId, label) => {
+          if (!active) return;
+          const next: SavedMic = { deviceId, label };
+          preferredMicRef.current = next;
+          setPreferredMic(next);
+          void b.micSet(next).catch(() => {});
+          b.log(`voice mic pick updated: ${clip(label, 80)}`);
+        },
+        onPreferredMissing: () => {
+          if (!active) return;
+          preferredMicRef.current = EMPTY_MIC;
+          setPreferredMic(EMPTY_MIC);
+          void b.micSet(EMPTY_MIC).catch(() => {});
+          b.log('voice mic pick reset: saved microphone unavailable, using automatic');
+        },
+        onPhase: (phase) => {
+          if (active) setVoicePhase(phase);
+        },
+        onLevel: (level) => {
+          if (active) setMicLevel(level);
+        },
+        onUtterance: async (wav, durationMs) => {
+          const started = performance.now();
+          let res: SpeechTranscribeResult;
+          try {
+            res = await b.speechTranscribe(wav);
+          } catch (err) {
+            res = { ok: false, error: err instanceof Error ? err.message : String(err) };
+          }
+          if (!active) return;
+          if (!res.ok) {
+            const message = res.error || 'Whisper could not transcribe. Click Retry.';
+            b.log(`voice transcribe failed: ${clip(message, 140)}`);
+            setVoiceError(message);
+            return;
+          }
+          // Whisper answered, so clear any error left by an earlier failed attempt.
+          setVoiceError(null);
+          const text = cleanTranscript(res.text || '');
+          if (!text || isLikelyWhisperNoise(text, durationMs)) return;
+          const elapsed = Math.round(performance.now() - started);
+          b.log(`voice heard "${clip(text, 140)}" (${elapsed} ms)`);
+          handleSpeechRef.current(text);
+        },
+        onError: (message) => {
+          if (!active) return;
+          setMicLevel(0);
+          b.log(`voice capture error: ${clip(message, 140)}`);
+          setVoiceError(message);
+        },
+      });
+      capture = vc;
+      void vc.start();
+    };
+    const loadAndStart = async () => {
+      try {
+        if (typeof b.micGet === 'function') {
+          const pref = await b.micGet();
+          if (disposed) return;
+          if (pref && pref.ok && pref.deviceId && !micTouchedRef.current) {
+            const next: SavedMic = { deviceId: pref.deviceId, label: pref.label || '' };
+            preferredMicRef.current = next;
+            setPreferredMic(next);
+          }
+        }
+      } catch (_err) {
+        /* Start with the automatic microphone. */
+      }
+      if (!disposed) start();
+    };
+    startVoiceRef.current = start;
+    void loadAndStart();
+    return () => {
+      disposed = true;
+      startVoiceRef.current = null;
+      stop();
+    };
+  }, []);
+
   useEffect(() => {
     bridge?.traySetPaused(paused);
   }, [paused]);
@@ -1784,10 +1968,10 @@ export default function App() {
     phase = 'error';
     statusText = 'Parachute';
     subText = 'Open the installed Windows app to control your PC by voice.';
-  } else if (speechState === 'error') {
+  } else if (speechState === 'error' || voiceError) {
     phase = 'error';
     statusText = 'Voice is not ready';
-    subText = clip(speech.error || 'Check your microphone, then click Retry.', 88);
+    subText = clip(voiceError || speech.error || 'Check your microphone, then click Retry.', 88);
   } else if (paused) {
     phase = 'paused';
     statusText = 'Paused';
@@ -1814,9 +1998,23 @@ export default function App() {
     statusText = 'Working…';
     subText = caption || 'On it.';
   } else if (speechState === 'ready') {
-    phase = 'listening';
-    statusText = 'Listening…';
-    subText = 'Say a command. Say "stop" to cancel.';
+    if (voicePhase === 'starting') {
+      phase = 'starting';
+      statusText = 'Starting voice…';
+      subText = 'Opening the microphone.';
+    } else if (voicePhase === 'transcribing') {
+      phase = 'working';
+      statusText = 'Transcribing…';
+      subText = 'Whisper is turning your speech into text.';
+    } else if (voicePhase === 'hearing') {
+      phase = 'listening';
+      statusText = 'Hearing you…';
+      subText = 'Keep speaking. Pause when you finish.';
+    } else {
+      phase = 'listening';
+      statusText = 'Listening…';
+      subText = micLabel ? `Whisper · ${clip(micLabel, 64)}` : 'Say a command. Say "stop" to cancel.';
+    }
   } else {
     phase = 'starting';
     statusText = 'Starting voice…';
@@ -1878,7 +2076,7 @@ export default function App() {
               2×
             </span>
           </span>
-          {bridge && speechState === 'error' ? (
+          {bridge && (speechState === 'error' || voiceError) ? (
             <button type="button" data-pa="popup.retry" onClick={retrySpeech}>
               Retry
             </button>
@@ -1909,10 +2107,37 @@ export default function App() {
 
       <div className="pa-pop-main">
         <div className="pa-pop-status" data-pa="popup.status">
-          {statusText}
+          <span className="pa-pop-status-text">{statusText}</span>
+          {bridge && speechState === 'ready' && !paused && !teaching && phase === 'listening' ? (
+            <span
+              className="pa-mic-meter"
+              data-pa="popup.mic"
+              data-active={voicePhase === 'hearing' ? 'true' : 'false'}
+              title={`Microphone: ${micLabel || 'default'} · Whisper local`}
+              aria-hidden="true"
+            >
+              {[0.4, 0.7, 1, 0.55].map((factor, i) => (
+                <i key={i} style={{ height: `${Math.round(3 + Math.max(0, micLevel) * 9 * factor)}px` }} />
+              ))}
+            </span>
+          ) : null}
         </div>
         <div className="pa-pop-sub" data-pa="popup.caption" data-busy={busy ? 'true' : 'false'}>
-          {subText}
+          <span className="pa-pop-sub-text">{subText}</span>
+          {bridge ? (
+            <button
+              type="button"
+              className="pa-mic-btn"
+              data-pa="popup.micPicker"
+              data-open={micPickerOpen ? 'true' : 'false'}
+              aria-haspopup="dialog"
+              aria-expanded={micPickerOpen}
+              onClick={toggleMicPicker}
+              title={`Choose microphone (current: ${micLabel || 'automatic'})`}
+            >
+              Mic <span aria-hidden="true">▾</span>
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -1941,6 +2166,63 @@ export default function App() {
       <div className={`pa-pop-reply${reply ? '' : ' is-hint'}`} data-pa="popup.reply" data-has-reply={reply ? 'true' : 'false'}>
         {reply || hint}
       </div>
+
+      {micPickerOpen ? (
+        <>
+          <div className="pa-mic-backdrop" data-pa="popup.micBackdrop" onClick={() => setMicPickerOpen(false)} />
+          <div className="pa-mic-panel" data-pa="popup.micPanel" role="dialog" aria-label="Choose microphone">
+            <div className="pa-mic-panel-head">
+              <span>Microphone</span>
+              <button
+                type="button"
+                className="pa-mic-close"
+                data-pa="popup.micClose"
+                onClick={() => setMicPickerOpen(false)}
+                aria-label="Close microphone picker"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="pa-mic-list">
+              <button
+                type="button"
+                className="pa-mic-option"
+                data-pa="popup.micAuto"
+                data-active={preferredMic.deviceId ? 'false' : 'true'}
+                onClick={() => selectMicrophone('')}
+              >
+                <span className="pa-mic-option-text">
+                  <b>Automatic</b>
+                  <small>Best physical microphone</small>
+                </span>
+                {!preferredMic.deviceId ? <span className="pa-mic-check">✓</span> : null}
+              </button>
+              {microphones.map((d, i) => (
+                <button
+                  key={d.deviceId}
+                  type="button"
+                  className="pa-mic-option"
+                  data-pa={`popup.micOption.${i}`}
+                  data-active={preferredMic.deviceId === d.deviceId ? 'true' : 'false'}
+                  onClick={() => selectMicrophone(d.deviceId)}
+                  title={d.label}
+                >
+                  <span className="pa-mic-option-text">
+                    <b>{d.label}</b>
+                    {isVirtualMicLabel(d.label) ? <small>Virtual input</small> : null}
+                  </span>
+                  {preferredMic.deviceId === d.deviceId ? <span className="pa-mic-check">✓</span> : null}
+                </button>
+              ))}
+              {!microphones.length ? (
+                <div className="pa-mic-empty" data-pa="popup.micEmpty">
+                  No microphones found yet. Check Windows microphone access, then click Retry.
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

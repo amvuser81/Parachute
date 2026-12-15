@@ -12,9 +12,9 @@ Parachute is an independent project. All of its code and its interface are its o
 
 | Area | What Parachute does |
 | --- | --- |
-| Small voice-only popup | A 400×216 always-on-top popup in the bottom-right corner shows **Listening…**, **Working…**, **Paused**, the last heard phrase, the reply and action buttons when needed. It appears without taking focus from your open window, so typing, keys and window commands go to your app. Because it never takes focus, Windows shows no taskbar button for it; use the tray icon to show it again. Drag it by its top bar. It has Pause/Resume, Retry (when the voice engine needs it) and Close. There is no text input, no chat and no settings window. |
+| Small voice-only popup | A 400×216 always-on-top popup in the bottom-right corner shows **Listening…**, **Working…**, **Paused**, the last heard phrase, the reply and action buttons when needed. It appears without taking focus from your open window, so typing, keys and window commands go to your app. Because it never takes focus, Windows shows no taskbar button for it; use the tray icon to show it again. Drag it by its top bar. It has Pause/Resume, Retry (when the voice engine needs it), Close and a **Mic** button that opens a microphone picker. There is no text input, no chat and no settings window. |
 | Tray icon | A Parachute icon in the Windows notification area shows the popup (and moves it back on-screen if it was dragged away), opens **Teach Parachute new tasks with Freebuff**, pauses or resumes listening, and quits the app. Click or double-click the icon to show the popup. On Windows 11 it may sit in the tray overflow menu; drag it onto the taskbar to keep it visible. |
-| Live listening | Windows speech recognition runs continuously from launch. Speak a command at any time; you do not press a button first. |
+| Live listening | Local Whisper speech recognition runs continuously from launch. Speak a command at any time; you do not press a button first. The popup shows the microphone in use and a live input meter, then shows **Hearing you…** and **Transcribing…** while it works. Use **Mic** to pick another input from the connected microphones. Parachute remembers the choice and falls back to Automatic if that microphone is gone. Automatic skips virtual inputs such as Steam Streaming Microphone. |
 | Stop and redirect at once | Say **stop** (or cancel, abort, never mind) to cancel the current task at once. A new command interrupts the current task too, so you can ask for something else straight away. |
 | Ready at launch | The screen reader (Windows OCR), input helper and voice engine all start as the app opens, before the popup appears. "whats on my screen" is read in about half a second. |
 | Natural phrasing | Apostrophes are optional: "whats on my screen", "what's on my screen?" and "what is on the screen" all work. Wake words ("Hey Parachute"), polite lead-ins ("Can you ...") and final punctuation are ignored. |
@@ -34,16 +34,16 @@ Parachute is an independent project. All of its code and its interface are its o
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.10.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.10/Parachute-Setup-0.0.10.exe) (88 MB).
+1. Download the installer: [Parachute-Setup-0.0.11.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.11/Parachute-Setup-0.0.11.exe) (119 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu. The popup appears in the bottom-right corner with a tray icon and starts listening.
 
 The installer is per-user, so it does not need administrator rights. The build is signed with a self-signed certificate for amvuser81, so Windows may still show a SmartScreen warning: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.10
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.10/Parachute-Setup-0.0.10.exe
-- SHA-256: `d70fe9acac63ada2a88c5f61551b179ea086af84ef38b9c35bdc68bac5e90c79` (size 88252152 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.11
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.11/Parachute-Setup-0.0.11.exe
+- SHA-256: `ebe70688a9ce8272b54825065d985145e081b90f467d5860a43ee2de0c53ba00` (size 118893704 bytes)
 - Teach with Freebuff, skill format and confidence scores: [docs/TEACHING.md](docs/TEACHING.md)
 - Freebuff skill-writing instructions: [docs/FREEBUFF_SKILLS.md](docs/FREEBUFF_SKILLS.md)
 - Log fields, test flags and troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
@@ -195,9 +195,11 @@ Full details, the skill JSON format and every allowed step are in [docs/TEACHING
 
 ## Voice
 
-Voice uses the Windows speech recognition engine that comes with Windows. No audio leaves your computer and nothing is recorded or saved.
+Voice uses Whisper running inside Parachute on this computer. No audio leaves your computer, nothing is recorded or saved, and you do not need a Windows speech language pack. The bundled model understands English.
 
-Parachute starts listening as the app opens. If Windows has no speech language installed, or the microphone is not available, the popup shows **Voice is not ready** with the reason and a **Retry** button. To add a speech language, open **Settings > Time & language > Speech** and install your language.
+Parachute starts listening as the app opens. It chooses a physical microphone and skips virtual inputs such as Steam Streaming Microphone when Windows has one selected. The popup shows the microphone name and a small input meter while listening. When you finish speaking it shows **Transcribing…**; on a slower computer, give it a few seconds to turn your speech into text.
+
+If the microphone is blocked, missing or busy, or the Whisper files are missing, the popup shows **Voice is not ready** with the reason and a **Retry** button. For a blocked microphone, open **Settings > Privacy & security > Microphone**, allow microphone access, then select **Retry**.
 
 Because the microphone stays open, background speech can be taken as a command. Say **pause listening** (or press Pause) to make Parachute ignore commands until you say **start listening** or **resume listening**.
 
@@ -205,12 +207,12 @@ Because the microphone stays open, background speech can be taken as a command. 
 
 - Parachute does not stream or record your screen. There is no screen video feed.
 - Screen reading uses Windows OCR on your computer. A second OCR pass re-reads the crop for a find, click, verify step, recorded click label, or screen-reading line. Each read is kept in memory for the moment it takes and is never stored or sent anywhere.
-- Microphone audio is processed by Windows speech recognition on your computer and is never written to disk or sent anywhere.
+- Microphone audio is captured in memory in the popup and processed locally by the bundled Whisper engine on your computer. It is sent only to a local Whisper helper on `127.0.0.1`, is never written to disk and never leaves your computer.
 - Parachute has no analytics, no accounts and makes no network requests of its own. The only link it opens is the Freebuff referral link in your default web browser when you use Teach Parachute new tasks with Freebuff. Freebuff reads the public skill-writing guide from GitHub and writes the skill file on your computer.
 - The Freebuff wait ping only checks local processes, install folders and known local files. It does not contact Freebuff or verify an account.
 - Taught skills, imported skills and Freebuff-written skills are stored only on this computer in `%APPDATA%\Parachute\skills`. Parachute watches that folder locally for `.json` file changes.
 - Audible skill confirmations use Windows speech synthesis on your computer with an installed Windows voice. They are not sent to a network service.
-- The local log in `%APPDATA%\Parachute\logs\parachute.log` stores command phrases, replies, confidence scores, teach stages, skill names and ids, and error messages. It does not store microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+- The local log in `%APPDATA%\Parachute\logs\parachute.log` stores the microphone name, command phrases, transcription times, replies, confidence scores, teach stages, skill names and ids, and error messages. It does not store microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 - Screenshots you ask for are saved locally in `Pictures\Parachute`.
 - The clipboard is used when you type text, when you ask what is on the clipboard, and during teach mode. In teach mode Parachute automatically replaces the clipboard with the current `/mission` prompt when the copy stage opens, after an approved workflow, after saved details, and when you refresh or copy the template. The mission prompt text is not written to the log; the log stores only its character count.
 
@@ -224,9 +226,9 @@ npm run dev        # Vite dev server (popup page at http://127.0.0.1:5173)
 npm run dev:app    # Electron app against the dev server (start npm run dev first)
 npm run build      # typecheck and build the popup, teach window and overlay
 npm start          # run Electron on the built files
-npm test           # test build, run the self-test, then the real OCR end-to-end tests
+npm test           # test build, then the self-test, Whisper check and real OCR end-to-end tests
 npm run test:ocr   # test build, then run only the real OCR end-to-end tests
-npm run dist       # build the NSIS installer into release/
+npm run dist       # build the NSIS installer into release/ (includes the Whisper engine and model)
 ```
 
 Run the built-in self-test (command parsing, confidence, skill import, `/mission` template prefix, direct-write path, skill-change announcements, teach phrases and popup layout):
@@ -235,7 +237,7 @@ Run the built-in self-test (command parsing, confidence, skill import, `/mission
 PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 ```
 
-Look for `SELFTEST_PASS`. The pure self-test does not run Windows OCR alone; `npm test` also runs `tests/ocr-e2e.mjs`, which starts Electron with a rendered test window and checks the real crop, `reader:verify` and OCR path for dark and light targets, confirmed matches, a near-miss mismatch that blocks and offers teach mode, an unavailable check, a recorded click falling back to `clickPoint`, a long label, a real short-prefix line-coverage rejection, and a 150% DPI crop. The test covers the primary display with a rendered fixture window during the run and uses a temporary user-data folder so your real skills and logs are untouched. Run one scenario with `node tests/ocr-e2e.mjs --only=real` (or `unavailable`, `dpi`) after a test build (`npm test` or `npm run test:ocr`). Local error tracking is written to `%APPDATA%\Parachute\logs\parachute.log`; see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for log fields, test flags and common errors.
+Look for `SELFTEST_PASS`. The pure self-test does not run Windows OCR or Whisper alone; `npm test` also runs `tests/whisper-e2e.mjs` (starts the bundled Whisper server and transcribes a test WAV) and `tests/ocr-e2e.mjs` (starts Electron with a rendered test window and checks the real crop, `reader:verify` and OCR path for dark and light targets, confirmed matches, a near-miss mismatch that blocks and offers teach mode, an unavailable check, a recorded click falling back to `clickPoint`, a long label, a real short-prefix line-coverage rejection, and a 150% DPI crop). The test covers the primary display with a rendered fixture window during the run and uses a temporary user-data folder so your real skills and logs are untouched. Run one scenario with `node tests/ocr-e2e.mjs --only=real` (or `unavailable`, `dpi`) after a test build (`npm test` or `npm run test:ocr`). Local error tracking is written to `%APPDATA%\Parachute\logs\parachute.log`; see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for log fields, test flags and common errors.
 
 `npm install` may need to download the Electron binary. If it was skipped:
 
@@ -264,10 +266,11 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 ## How it is built
 
 - **Electron 33** shell with a React 18 + TypeScript renderer (Vite). The renderer has three pages: the small popup, the Teach with Freebuff window (`teach.html`), and the transparent overlay (`overlay.html`).
-- `electron/main.cjs` owns the popup window, the teach window, the overlay window, the tray icon, three long-lived PowerShell helpers and a one-shot speech-output helper. It copies the helper scripts, then starts the screen reader, the input helper and the speech helper at once, before the popup loads, so OCR, input and voice are warm when the app opens. It also stores local skills in `%APPDATA%\Parachute\skills`, watches that folder for direct Freebuff writes, speaks audible skill confirmations with Windows speech synthesis (`electron/scripts/say.ps1`), writes the mission prompt to the clipboard for teach mode, opens the teach window without focus when the copy stage starts, handles skill import dialogs, opens the Freebuff referral link through `shell.openExternal`, runs the local Freebuff wait probe, and writes the rotating local log. The main process keeps only a small optional seam (`PA_TEST_HOOKS`); the test-only hooks live in `tests/ocr-e2e-hooks.cjs`. They isolate user data (`PA_USER_DATA`), skip the real speech helper in test runs, create the OCR fixture window (`PA_OCR_FIXTURE=1`), swap fixture labels after the first read, run the OCR end-to-end driver (`PA_OCR_E2E`) and simulate unavailable or mismatched checks (`PA_TEST_OCR`).
+- `electron/main.cjs` owns the popup window, the teach window, the overlay window, the tray icon, two long-lived PowerShell helpers, the local Whisper voice server and a one-shot speech-output helper. It copies the helper scripts, then starts the screen reader, the input helper and Whisper at once, before the popup loads, so OCR, input and voice are warm when the app opens. Whisper runs on `127.0.0.1` with a random free port and accepts in-memory WAV recordings from the popup through `speech:transcribe`; it is stopped on quit. It also stores local skills in `%APPDATA%\Parachute\skills`, watches that folder for direct Freebuff writes, speaks audible skill confirmations with Windows speech synthesis (`electron/scripts/say.ps1`), writes the mission prompt to the clipboard for teach mode, opens the teach window without focus when the copy stage starts, handles skill import dialogs, opens the Freebuff referral link through `shell.openExternal`, runs the local Freebuff wait probe, and writes the rotating local log. The main process keeps only a small optional seam (`PA_TEST_HOOKS`); the test-only hooks live in `tests/ocr-e2e-hooks.cjs`. They isolate user data (`PA_USER_DATA`), skip Whisper and microphone capture in test runs, create the OCR fixture window (`PA_OCR_FIXTURE=1`), swap fixture labels after the first read, run the OCR end-to-end driver (`PA_OCR_E2E`) and simulate unavailable or mismatched checks (`PA_TEST_OCR`).
 - `electron/preload.cjs` exposes the typed bridge for speech, screen reading, input, skills, teach mode, the overlay, tray state and logging.
 - `electron/scripts/screen.ps1` uses Windows OCR (`Windows.Media.Ocr`) and Win32 window calls to read the primary screen in about half a second. It masks the popup so Parachute never reads its own text, and returns word boxes for click labelling and target matching. It also runs the second OCR pass for the `verify` op: a fresh crop sized to the target (kept inside the screen, with no fixed pixel cap), upscaled up to 3× within the Windows OCR `MaxImageDimension` limit, turned into high-contrast grayscale, OCRed again, and returned with word boxes mapped back to screen pixels.
-- `electron/scripts/speech.ps1` runs Windows `System.Speech` dictation (no apostrophes are needed in commands) as a continuous loop and streams recognized phrases to the app. It stops on its own if the app closes.
+- `whisper/` bundles the whisper.cpp 1.9.5 Windows x64 server and the `ggml-tiny.en-q5_1.bin` English model (about 43 MB). `whisper/README.md` lists the pinned source URLs and SHA-256 hashes. The model is included in the installer, so voice works offline with no extra download.
+- `src/lib/voice.ts` chooses a physical microphone (skipping virtual inputs such as Steam Streaming Microphone), opens a microphone picked by the user, lists inputs for the picker, measures the input level, detects one spoken command with a noise-floor gate, keeps 300 ms of pre-roll, ends after 650 ms of silence, and encodes a 16 kHz mono PCM WAV for the local Whisper server. `src/App.tsx` owns the popup microphone session, shows the microphone name and input meter, opens the **Mic** picker, saves the chosen input, falls back to Automatic when a saved mic is missing, restarts capture with **Retry**, and sends clean transcripts to the command planner.
 - `electron/scripts/input.ps1` loads Win32 calls once and handles mouse moves, clicks, the wheel, text via clipboard paste (with clipboard retries), key presses via `SendKeys`, app, folder and site launch (waits for a new window to appear and stay in front), window focus (with title and process matching), safe window close, window snapping, media and volume keys, locking, clipboard reading and screenshots.
 - `src/lib/agent.ts` is the command planner. It normalizes the spoken phrase (apostrophes, punctuation, wake words), matches an exact taught phrase first, then built-in command chains and single commands, then fuzzy skill phrases, and assigns a confidence score. A partial skill phrase never takes over a built-in command. It supports more than 60 command patterns, chaining with "then", quick locate in chains, a 450 ms post-launch gap, `wait` and `verify text`.
 - `src/lib/reader.ts` matches OCR words and lines with confidence scores. Standalone labels beat the same word inside a longer sentence, close labels get a partial score, and `wordAtPoint` labels recorded overlay clicks. It also compares the two OCR readings with one shared check, `verifyReaderReading`: for targets, the second pass must match the query, agree with the first reading, and find the matched words inside the first target box before an action can run; for screen-reading lines, the second reading and the row words inside the first line box must agree at `0.80` or higher and cover at least 80% of the line. `src/lib/ocrCheck.ts` owns the shared check rectangle, retry, line-list verification and result status (`none`, `confirmed`, `partial`, `mismatch`, `unavailable`).
@@ -299,7 +302,8 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 - The popup has no taskbar button because it never takes focus. On Windows 11 the tray icon can sit in the notification area overflow menu; drag it onto the taskbar to keep it visible.
 - Screen reading needs a Windows OCR language pack. English comes with Windows. To add another language, open **Settings > Time & language > Language & region**.
 - The screen reader takes a moment to load at launch. The popup shows an OCR `2×` badge whose dot turns teal when it is ready; commands that read the screen wait for it.
-- Speech recognition quality depends on your microphone, your Windows speech language and background noise. Say **pause listening** (or press Pause) to make Parachute ignore commands while you talk to other people; it still listens for **start listening**.
+- Speech recognition quality depends on your microphone and background noise. The bundled small English Whisper model works offline; it may take a few seconds to transcribe a command on a slower CPU. Say **pause listening** (or press Pause) to make Parachute ignore commands while you talk to other people; it still listens for **start listening**.
+- Parachute uses the Windows default microphone at first. Use **Mic** in the popup to choose another connected input. Virtual inputs are listed after real microphones and marked **Virtual input**. The choice is saved in `%APPDATA%\Parachute\mic.json`; if that microphone gets a new Windows ID, Parachute finds it by name and saves the new ID. If it is missing or busy, Parachute resets to Automatic and uses the best available physical microphone.
 - `close <app>` brings the window to the front first and closes it only when it is confirmed in front. It can close apps that are not saved, just like Alt+F4.
 - Elevated apps (Run as administrator) can block simulated input; Parachute sends the same mouse and key input a person would.
 - `type` puts the text on the clipboard and pastes it, so it replaces the clipboard contents.

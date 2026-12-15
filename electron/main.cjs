@@ -1,7 +1,9 @@
-const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, dialog, clipboard, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const net = require('net');
+const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
 const isDev = process.env.PA_DEV === '1';
@@ -15,7 +17,12 @@ const SCRIPTS_DIR = path.join(app.getPath('userData'), 'scripts');
 const SKILLS_DIR = path.join(app.getPath('userData'), 'skills');
 const LOG_DIR = path.join(app.getPath('userData'), 'logs');
 const LOG_PATH = path.join(LOG_DIR, 'parachute.log');
+const MIC_PREF_PATH = path.join(app.getPath('userData'), 'mic.json');
 const ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
+const WHISPER_DIR = app.isPackaged ? path.join(process.resourcesPath, 'whisper') : path.join(__dirname, '..', 'whisper');
+const WHISPER_SERVER = path.join(WHISPER_DIR, 'whisper-server.exe');
+const WHISPER_MODEL = path.join(WHISPER_DIR, 'ggml-tiny.en-q5_1.bin');
+const MAX_WAV_BYTES = 4 * 1024 * 1024;
 const POPUP_W = 400;
 const POPUP_H = 216;
 const FREEBUFF_REF_URL =
@@ -635,7 +642,7 @@ ipcMain.handle('freebuff:probe', () => {
 function copyScripts() {
   try {
     fs.mkdirSync(SCRIPTS_DIR, { recursive: true });
-    for (const name of ['input.ps1', 'speech.ps1', 'screen.ps1', 'say.ps1']) {
+    for (const name of ['input.ps1', 'screen.ps1', 'say.ps1']) {
       fs.copyFileSync(path.join(__dirname, 'scripts', name), path.join(SCRIPTS_DIR, name));
     }
   } catch (err) {
@@ -705,11 +712,14 @@ function sendInput(cmd) {
   });
 }
 
-/* ---------------- Speech helper ---------------- */
+/* ---------------- Speech input (local Whisper server) ---------------- */
 
 let speechProc = null;
+let speechPort = null;
 let speechState = 'idle'; // idle | starting | ready | error
 let speechError = null;
+let speechStartPromise = null;
+let speechLogLines = [];
 
 function sendSpeechEvent(ev) {
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
@@ -721,81 +731,163 @@ function sendSpeechEvent(ev) {
   }
 }
 
-function startSpeech() {
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function waitForSpeechServer(port, proc, timeoutMs) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const attempt = () => {
+      if (settled) return;
+      if (speechProc !== proc) return finish(false);
+      if (Date.now() > deadline) return finish(false);
+      const socket = net.connect({ host: '127.0.0.1', port });
+      socket.setTimeout(450);
+      socket.once('connect', () => {
+        socket.destroy();
+        finish(true);
+      });
+      const retry = () => {
+        socket.destroy();
+        setTimeout(attempt, 150);
+      };
+      socket.once('error', retry);
+      socket.once('timeout', retry);
+    };
+    attempt();
+  });
+}
+
+async function startSpeech() {
   if (testHooks && testHooks.skipSpeech) {
     speechState = 'ready';
     speechError = null;
     return { ok: true };
   }
-  if (speechProc) return { ok: true };
-  const script = path.join(SCRIPTS_DIR, 'speech.ps1');
-  if (!fs.existsSync(script)) {
+  if (speechProc && speechState === 'ready') return { ok: true };
+  if (speechStartPromise) return speechStartPromise;
+  speechStartPromise = doStartSpeech().finally(() => {
+    speechStartPromise = null;
+  });
+  return speechStartPromise;
+}
+
+async function doStartSpeech() {
+  if (!fs.existsSync(WHISPER_SERVER) || !fs.existsSync(WHISPER_MODEL)) {
     speechState = 'error';
-    speechError = 'The voice helper script is missing.';
+    speechError = 'The Whisper voice files are missing. Reinstall Parachute.';
+    paLog(`voice helper error: ${speechError} (dir=${WHISPER_DIR})`);
     sendSpeechEvent({ type: 'error', message: speechError });
     return { ok: false, error: speechError };
   }
   speechState = 'starting';
   speechError = null;
+  let port;
   let proc;
+  const threads = Math.max(2, Math.min(4, os.cpus().length || 2));
   try {
-    proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-ParentPid', String(process.pid)], {
-      windowsHide: true,
-    });
+    port = await freePort();
+    if (!port) throw new Error('No local port is free for Whisper.');
+    proc = spawn(
+      WHISPER_SERVER,
+      [
+        '-m', WHISPER_MODEL,
+        '--host', '127.0.0.1',
+        '--port', String(port),
+        '-t', String(threads),
+        '-l', 'en',
+        '-nt',
+        '-bs', '1',
+        '-bo', '1',
+        '-sns',
+      ],
+      { cwd: WHISPER_DIR, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
   } catch (err) {
     speechState = 'error';
-    speechError = err && err.message ? err.message : 'The voice helper could not start.';
-    sendSpeechEvent({ type: 'error', message: speechError });
+    speechError = err && err.message ? err.message : 'Whisper could not start.';
     paLog(`voice helper start failed: ${speechError}`);
+    sendSpeechEvent({ type: 'error', message: speechError });
     return { ok: false, error: speechError };
   }
+
   speechProc = proc;
-  if (proc.stdin) proc.stdin.on('error', () => {});
-  let buf = '';
-  proc.stdout.on('data', (chunk) => {
-    buf += chunk.toString('utf8');
-    let idx;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line) continue;
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch (_err) {
-        continue;
-      }
-      if (msg.type === 'ready') {
-        speechState = 'ready';
-        speechError = null;
-      } else if (msg.type === 'error') {
-        speechState = 'error';
-        speechError = msg.message || 'Windows speech recognition failed.';
-        paLog(`voice helper error: ${speechError}`);
-      }
-      sendSpeechEvent(msg);
+  speechPort = port;
+  speechLogLines = [];
+  const keepLog = (chunk) => {
+    const text = chunk.toString('utf8');
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t) continue;
+      speechLogLines.push(t);
+      if (speechLogLines.length > 20) speechLogLines.shift();
     }
-  });
-  proc.stderr.on('data', () => {});
+  };
+  if (proc.stdout) proc.stdout.on('data', keepLog);
+  if (proc.stderr) proc.stderr.on('data', keepLog);
   proc.on('error', (err) => {
     if (speechProc !== proc) return;
     speechProc = null;
+    speechPort = null;
+    if (isQuitting) return;
     speechState = 'error';
-    speechError = err && err.message ? err.message : 'The voice helper failed.';
+    speechError = err && err.message ? err.message : 'Whisper failed.';
     paLog(`voice helper failed: ${speechError}`);
     sendSpeechEvent({ type: 'error', message: speechError });
   });
-  proc.on('exit', () => {
+  proc.on('exit', (code) => {
     if (speechProc !== proc) return;
     speechProc = null;
+    speechPort = null;
     if (isQuitting) return;
     if (speechState !== 'error') {
       speechState = 'error';
-      speechError = 'The voice helper stopped. Click Retry.';
-      paLog('voice helper exited unexpectedly');
+      speechError = 'Whisper stopped. Click Retry.';
+      const tail = speechLogLines.length ? ` (${speechLogLines[speechLogLines.length - 1]})` : '';
+      paLog(`voice helper exited unexpectedly code=${code == null ? 'unknown' : code}${tail}`);
       sendSpeechEvent({ type: 'error', message: speechError });
     }
   });
+
+  const ready = await waitForSpeechServer(port, proc, 20000);
+  if (!ready) {
+    if (speechProc === proc) {
+      speechProc = null;
+      speechPort = null;
+      try {
+        proc.kill();
+      } catch (_err) {
+        /* already gone */
+      }
+    }
+    if (speechState === 'idle') return { ok: false, error: 'Voice stopped.' };
+    if (speechState === 'error') return { ok: false, error: speechError || 'Whisper could not start.' };
+    speechState = 'error';
+    speechError = 'Whisper did not start in time. Click Retry.';
+    paLog('voice helper error: Whisper startup timed out');
+    sendSpeechEvent({ type: 'error', message: speechError });
+    return { ok: false, error: speechError };
+  }
+  speechState = 'ready';
+  speechError = null;
+  paLog(`voice ready (whisper local, model=tiny.en-q5_1, threads=${threads})`);
+  sendSpeechEvent({ type: 'ready' });
   return { ok: true };
 }
 
@@ -803,6 +895,7 @@ function stopSpeech() {
   if (speechProc) {
     const proc = speechProc;
     speechProc = null;
+    speechPort = null;
     speechState = 'idle';
     try {
       proc.kill();
@@ -811,6 +904,52 @@ function stopSpeech() {
     }
   }
   return { ok: true };
+}
+
+async function transcribeSpeech(wav) {
+  const started = Date.now();
+  try {
+    if (!(wav instanceof Uint8Array) && !(wav instanceof ArrayBuffer) && !ArrayBuffer.isView(wav)) {
+      return { ok: false, error: 'The microphone recording was missing.' };
+    }
+    const buffer = Buffer.from(wav instanceof ArrayBuffer ? new Uint8Array(wav) : wav.buffer ? Buffer.from(wav.buffer, wav.byteOffset, wav.byteLength) : wav);
+    if (buffer.length < 44 || buffer.length > MAX_WAV_BYTES) {
+      return { ok: false, error: 'The microphone recording was not valid audio.' };
+    }
+    if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
+      return { ok: false, error: 'The microphone recording was not valid audio.' };
+    }
+    if (speechState !== 'ready' || !speechPort) {
+      const startedSpeech = await startSpeech();
+      if (!startedSpeech.ok) return startedSpeech;
+    }
+    if (!speechPort) return { ok: false, error: 'Whisper is not ready. Click Retry.' };
+    const form = new FormData();
+    form.append('file', new Blob([buffer], { type: 'audio/wav' }), 'command.wav');
+    form.append('response_format', 'json');
+    form.append('temperature', '0');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    let response;
+    try {
+      response = await fetch(`http://127.0.0.1:${speechPort}/inference`, {
+        method: 'POST',
+        body: form,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!response.ok) throw new Error(`Whisper returned HTTP ${response.status}`);
+    const data = await response.json();
+    const raw = data && typeof data.text === 'string' ? data.text : '';
+    const text = raw.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+    return { ok: true, text, ms: Date.now() - started };
+  } catch (err) {
+    const message = err && err.message ? err.message : 'Whisper could not transcribe the command.';
+    paLog(`voice transcribe failed: ${message}`);
+    return { ok: false, error: 'Whisper could not transcribe the command. Click Retry.' };
+  }
 }
 
 /* ---------------- Speech output (audible confirmations) ---------------- */
@@ -1478,9 +1617,44 @@ ipcMain.on('overlay:teachaction', (_event, payload) => {
   sendMain('overlay:teach-event', { type });
 });
 
+/* ---------------- Microphone preference ---------------- */
+
+function readMicPref() {
+  try {
+    const data = JSON.parse(fs.readFileSync(MIC_PREF_PATH, 'utf8'));
+    return {
+      ok: true,
+      deviceId: typeof data.deviceId === 'string' ? data.deviceId.slice(0, 300) : '',
+      label: typeof data.label === 'string' ? data.label.slice(0, 300) : '',
+    };
+  } catch (_err) {
+    return { ok: true, deviceId: '', label: '' };
+  }
+}
+
+function writeMicPref(pref) {
+  try {
+    const deviceId = pref && typeof pref.deviceId === 'string' ? pref.deviceId.slice(0, 300) : '';
+    const label = pref && typeof pref.label === 'string' ? pref.label.slice(0, 300) : '';
+    if (!deviceId) {
+      fs.rmSync(MIC_PREF_PATH, { force: true });
+      return { ok: true, deviceId: '', label: '' };
+    }
+    fs.writeFileSync(MIC_PREF_PATH, JSON.stringify({ deviceId, label }, null, 2));
+    return { ok: true, deviceId, label };
+  } catch (err) {
+    paLog(`mic preference save failed: ${err && err.message ? err.message : String(err)}`);
+    return { ok: false, error: 'Could not save the microphone choice.', deviceId: '', label: '' };
+  }
+}
+
+ipcMain.handle('mic:get', () => readMicPref());
+ipcMain.handle('mic:set', (_event, pref) => writeMicPref(pref));
+
 ipcMain.handle('speech:start', () => startSpeech());
 ipcMain.handle('speech:stop', () => stopSpeech());
 ipcMain.handle('speech:status', () => ({ state: speechState, error: speechError }));
+ipcMain.handle('speech:transcribe', (_event, wav) => transcribeSpeech(wav));
 ipcMain.handle('speech:say', (_event, text) => speakText(text));
 
 ipcMain.handle('reader:status', () => readerStatus());
@@ -1594,6 +1768,15 @@ function createWindow() {
     });
   }
 
+  // Keep the popup on its own page: no child windows and no navigation away.
+  const popupUrlPrefix = isDev
+    ? DEV_URL
+    : require('url').pathToFileURL(path.join(__dirname, '..', 'dist') + path.sep).href;
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!String(url).startsWith(popupUrlPrefix)) event.preventDefault();
+  });
+
   if (isDev) mainWindow.loadURL(DEV_URL);
   else mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 
@@ -1673,6 +1856,20 @@ if (!gotLock) {
   startSpeech();
 
   app.whenReady().then(() => {
+    // Allow audio-only microphone capture in the popup page. Camera and all other
+    // windows, origins and permissions stay denied.
+    const isPopupContents = (wc) => !!(mainWindow && !mainWindow.isDestroyed() && wc && mainWindow.webContents && wc === mainWindow.webContents);
+    try {
+      session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+        const types = details && Array.isArray(details.mediaTypes) ? details.mediaTypes : [];
+        callback(permission === 'media' && isPopupContents(wc) && types.length > 0 && types.every((t) => t === 'audio'));
+      });
+      session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) => {
+        return permission === 'media' && isPopupContents(wc) && !!details && details.mediaType === 'audio' && details.isMainFrame === true;
+      });
+    } catch (err) {
+      paLog(`voice permission setup failed: ${err && err.message ? err.message : String(err)}`);
+    }
     if (testHooks && testHooks.onReady) {
       try {
         testHooks.onReady({ logPath: LOG_PATH, finish: exitApp });

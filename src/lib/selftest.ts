@@ -29,6 +29,19 @@ import {
   type Skill,
 } from './skills';
 import {
+  VoiceSegmenter,
+  WHISPER_SAMPLE_RATE,
+  choosePhysicalMicrophone,
+  pickableMicrophones,
+  cleanTranscript,
+  encodeWav,
+  formatMicLabel,
+  isLikelyWhisperNoise,
+  isVirtualMicLabel,
+  micErrorMessage,
+  resamplePcm,
+} from './voice';
+import {
   buildFreebuffPrompt,
   COPY_INSTRUCTION,
   FREEBUFF_SKILLS_GUIDE_URL,
@@ -655,6 +668,118 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('step label', stepLabel({ kind: 'screen', action: 'click', query: 'save' }) === 'Clicking "save"');
   check('step label verify', stepLabel({ kind: 'screen', action: 'verify', query: 'saved' }) === 'Verifying "saved"');
 
+  /* Whisper transcript, microphone choice and audio helpers */
+  check('whisper: click with a trailing period', screen('Click Save.', 'click', 'save'));
+  check("whisper: what's on my screen with a question mark", screen("What's on my screen?", 'describe'));
+  check('whisper: find with a trailing period', screen('Find Confirm Billing.', 'locate', 'confirm billing'));
+  check('whisper: pause listening with a trailing period', isPauseListenPhrase('Pause listening.'));
+  {
+    const st = steps('Open Notepad then type "Hello World".');
+    const last = st[st.length - 1];
+    check(
+      'whisper: chained command with quoted text and a period',
+      st.length >= 3 && !!last && last.kind === 'native' && last.cmd.op === 'type' && last.cmd.text === 'Hello World',
+    );
+  }
+  check('whisper: transcript cleanup removes blank audio tags', cleanTranscript('  [BLANK_AUDIO]  Click   Save.\n') === 'Click Save.');
+  check(
+    'whisper: short silence hallucination is ignored',
+    isLikelyWhisperNoise('Thank you.', 1400) && !isLikelyWhisperNoise('Pause listening.', 900),
+  );
+  check('voice: virtual input is detected', isVirtualMicLabel('Microphone (Steam Streaming Microphone)') && !isVirtualMicLabel('Microphone Array (Realtek(R) Audio)'));
+  {
+    const devices = [
+      { deviceId: 'default', label: 'Default - Microphone (Steam Streaming Microphone)' },
+      { deviceId: 'communications', label: 'Communications - Microphone (Steam Streaming Microphone)' },
+      { deviceId: 'steam', label: 'Microphone (Steam Streaming Microphone)' },
+      { deviceId: 'array', label: 'Microphone Array (Realtek(R) Audio)' },
+      { deviceId: 'usb', label: 'USB Microphone' },
+    ];
+    check('voice: physical microphone is chosen over Steam Streaming Microphone', choosePhysicalMicrophone(devices)?.deviceId === 'array');
+    check('voice: preferred microphone wins when it is physical', choosePhysicalMicrophone(devices, 'usb')?.deviceId === 'usb');
+    check('voice: preferred virtual microphone is ignored', choosePhysicalMicrophone(devices, 'steam')?.deviceId === 'array');
+  }
+  {
+    const list = pickableMicrophones([
+      { deviceId: 'default', label: 'Default - Microphone Array (Realtek(R) Audio)' },
+      { deviceId: 'communications', label: 'Communications - Microphone Array (Realtek(R) Audio)' },
+      { deviceId: 'steam', label: 'Microphone (Steam Streaming Microphone)' },
+      { deviceId: 'array', label: 'Default - Microphone Array (Realtek(R) Audio)' },
+      { deviceId: 'usb', label: 'USB Microphone' },
+      { deviceId: 'array', label: 'Duplicate Microphone' },
+    ]);
+    check(
+      'voice: picker lists physical microphones first and removes pseudo devices',
+      list.length === 3 &&
+        list[0].deviceId === 'array' &&
+        list[0].label === 'Microphone Array (Realtek(R) Audio)' &&
+        list[1].deviceId === 'usb' &&
+        list[2].deviceId === 'steam' &&
+        list[2].label === 'Microphone (Steam Streaming Microphone)',
+    );
+  }
+  check('voice: label strips Windows Default prefix', formatMicLabel('Default - Microphone Array (Realtek(R) Audio)') === 'Microphone Array (Realtek(R) Audio)');
+  check('voice: blocked microphone explains how to fix it', /Allow it in Windows Settings/.test(micErrorMessage({ name: 'NotAllowedError' })));
+  {
+    const wav = encodeWav(new Float32Array([0, 0.5, -0.5]), WHISPER_SAMPLE_RATE);
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    const tag = (offset: number, length: number) => String.fromCharCode(...wav.slice(offset, offset + length));
+    check(
+      'voice: WAV is 16 kHz mono 16-bit PCM',
+      tag(0, 4) === 'RIFF' && tag(8, 4) === 'WAVE' && view.getUint16(22, true) === 1 && view.getUint32(24, true) === 16000 && view.getUint16(34, true) === 16 && view.getUint32(40, true) === 6,
+    );
+  }
+  {
+    const down = resamplePcm(new Float32Array(4800).fill(0.25), 48000);
+    check('voice: 48 kHz audio downsamples to 16 kHz', down.length === 1600 && Math.abs(down[0] - 0.25) < 0.0001);
+  }
+  {
+    const segmenter = new VoiceSegmenter();
+    const quiet = new Float32Array(320).fill(0.001);
+    const speech = new Float32Array(320).fill(0.12);
+    let segment = null;
+    for (let i = 0; i < 15 && !segment; i++) segment = segmenter.push(quiet);
+    for (let i = 0; i < 20 && !segment; i++) segment = segmenter.push(speech);
+    let sawSpeaking = segmenter.speaking;
+    for (let i = 0; i < 40 && !segment; i++) segment = segmenter.push(quiet);
+    check(
+      'voice: speech detector captures a spoken phrase and ends on silence',
+      sawSpeaking && !!segment && segment.voicedMs >= 380 && segment.durationMs >= 1200 && segment.samples.length > 0 && !segmenter.speaking,
+    );
+  }
+  {
+    const segmenter = new VoiceSegmenter();
+    const quiet = new Float32Array(320).fill(0.001);
+    const speech = new Float32Array(320).fill(0.12);
+    let segment = null;
+    for (let i = 0; i < 15 && !segment; i++) segment = segmenter.push(quiet);
+    for (let i = 0; i < 10 && !segment; i++) segment = segmenter.push(speech);
+    const started = segmenter.speaking;
+    for (let i = 0; i < 40 && !segment; i++) segment = segmenter.push(quiet);
+    check('voice: speech detector keeps short commands like "quit"', started && !!segment && segment.voicedMs >= 180 && segment.voicedMs < 300);
+  }
+  {
+    const segmenter = new VoiceSegmenter();
+    const noise = new Float32Array(320).fill(0.04);
+    let segment = null;
+    for (let i = 0; i < 300 && !segment; i++) segment = segmenter.push(noise);
+    check('voice: steady background noise does not trigger speech', segment === null && !segmenter.speaking);
+  }
+  {
+    const segmenter = new VoiceSegmenter();
+    const quiet = new Float32Array(320).fill(0.001);
+    const loudNoise = new Float32Array(320).fill(0.05);
+    for (let i = 0; i < 15; i++) segmenter.push(quiet);
+    let event = null;
+    for (let i = 0; i < 700 && !event; i++) event = segmenter.push(loudNoise);
+    let spokeLater = segmenter.speaking;
+    for (let i = 0; i < 300 && !event; i++) {
+      event = segmenter.push(loudNoise);
+      if (segmenter.speaking) spokeLater = true;
+    }
+    check('voice: sudden steady noise is rejected and re-learned', event === null && !spokeLater);
+  }
+
   /* Popup DOM checks */
   if (typeof document !== 'undefined') {
     const pop = document.querySelector('[data-pa="popup"]');
@@ -663,6 +788,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     check('DOM no text inputs (voice only)', document.querySelectorAll('input, textarea, [contenteditable="true"]').length === 0);
     check('DOM no video or screen feed', document.querySelectorAll('video, canvas, iframe').length === 0);
     check('DOM OCR indicator', !!document.querySelector('[data-pa="popup.reader"]'));
+    check('DOM microphone level meter', !!document.querySelector('[data-pa="popup.mic"]'));
+    check('DOM microphone picker button', !!document.querySelector('[data-pa="popup.micPicker"]'));
     check('DOM teach stage attribute', (pop as HTMLElement | null)?.dataset.teach === 'idle');
   }
 

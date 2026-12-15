@@ -336,10 +336,9 @@ function planSingle(input: string): Plan | null {
   {
     const m = pre.match(/^(?:type|write|enter|input)\s+(?:in\s+|into\s+|out\s+)?([\s\S]+)$/i);
     if (m) {
-      let text = m[1].trim();
+      let text = m[1].trim().replace(/[.!?]+$/, '');
       const quoted = text.match(/^["']([\s\S]*)["']$/);
-      if (quoted) text = quoted[1];
-      text = text.replace(/\.$/, '');
+      if (quoted) text = quoted[1].trim();
       if (text && !/^(?:in|into|out)$/i.test(text)) {
         return make([
           {

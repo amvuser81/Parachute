@@ -302,6 +302,10 @@ body {
 }
 
 .pa-pop-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 17px;
   font-weight: 650;
   letter-spacing: -0.015em;
@@ -309,17 +313,238 @@ body {
   color: #f4f8fb;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.pa-pop-status-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.pa-mic-meter {
+  display: inline-flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 2px;
+  height: 13px;
+  padding-right: 1px;
+  opacity: 0.85;
+}
+
+.pa-mic-meter i {
+  display: block;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--pa-accent);
+  transition:
+    height 0.09s linear,
+    background 0.15s ease;
+}
+
+.pa-mic-meter[data-active='true'] i {
+  background: #99f6e4;
+  box-shadow: 0 0 4px rgba(45, 212, 191, 0.45);
+}
+
 .pa-pop-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-top: 2px;
+  min-width: 0;
   font-size: 11.5px;
   line-height: 1.35;
   color: var(--pa-text-soft);
   white-space: nowrap;
+}
+
+.pa-pop-sub-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pa-mic-btn {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  padding: 3px 7px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: #99f6e4;
+  background: rgba(45, 212, 191, 0.1);
+  border: 1px solid rgba(45, 212, 191, 0.24);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.pa-mic-btn:hover,
+.pa-mic-btn[data-open='true'] {
+  background: rgba(45, 212, 191, 0.2);
+  border-color: rgba(94, 234, 212, 0.46);
+  color: #f0fdfa;
+}
+
+.pa-mic-btn:focus-visible {
+  outline: 2px solid var(--pa-focus);
+  outline-offset: 1px;
+}
+
+.pa-mic-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  border-radius: 16px;
+  background: rgba(4, 9, 15, 0.58);
+}
+
+.pa-mic-panel {
+  position: absolute;
+  z-index: 9;
+  left: 12px;
+  right: 12px;
+  top: 42px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #152333 0%, #0d1722 100%);
+  border: 1px solid rgba(94, 234, 212, 0.28);
+  box-shadow:
+    0 12px 28px rgba(2, 6, 12, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.pa-mic-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 0 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(226, 235, 244, 0.72);
+}
+
+.pa-mic-close {
+  all: unset;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1;
+  color: rgba(226, 235, 244, 0.7);
+}
+
+.pa-mic-close:hover {
+  background: rgba(148, 163, 184, 0.16);
+  color: #ffffff;
+}
+
+.pa-mic-close:focus-visible,
+.pa-mic-option:focus-visible {
+  outline: 2px solid var(--pa-focus);
+  outline-offset: 1px;
+}
+
+.pa-mic-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
+}
+
+.pa-mic-option {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(148, 163, 184, 0.06);
+  color: #dce7f0;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.pa-mic-option:hover {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: var(--pa-border-strong);
+  color: #ffffff;
+}
+
+.pa-mic-option[data-active='true'] {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: rgba(45, 212, 191, 0.38);
+  color: #f0fdfa;
+}
+
+.pa-mic-option-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pa-mic-option-text b {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pa-mic-option-text small {
+  font-size: 9px;
+  line-height: 1.2;
+  color: var(--pa-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pa-mic-option[data-active='true'] .pa-mic-option-text small {
+  color: rgba(153, 246, 228, 0.72);
+}
+
+.pa-mic-check {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--pa-accent-soft);
+}
+
+.pa-mic-empty {
+  padding: 8px 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--pa-text-soft);
 }
 
 .pa-pop-heard {

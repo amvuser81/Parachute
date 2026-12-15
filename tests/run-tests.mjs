@@ -103,15 +103,15 @@ function runSelfTest() {
   });
 }
 
-function runOcrE2e() {
+function runNodeTest(file, label) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(ROOT, 'tests', 'ocr-e2e.mjs')], {
+    const child = spawn(process.execPath, [path.join(ROOT, 'tests', file)], {
       cwd: ROOT,
       env: cleanEnv(),
       stdio: 'inherit',
     });
     child.on('error', (err) => {
-      console.error('[tests] OCR e2e spawn error:', err && err.message ? err.message : String(err));
+      console.error(`[tests] ${label} spawn error:`, err && err.message ? err.message : String(err));
       resolve(false);
     });
     child.on('close', (code) => resolve(code === 0));
@@ -121,10 +121,13 @@ function runOcrE2e() {
 console.log('[tests] ===== built-in self-test =====');
 const selftestOk = await runSelfTest();
 console.log(`[tests] self-test: ${selftestOk ? 'PASS' : 'FAIL'}`);
+console.log('\n[tests] ===== local Whisper transcription check =====');
+const whisperOk = await runNodeTest('whisper-e2e.mjs', 'Whisper e2e');
+console.log(`[tests] Whisper e2e: ${whisperOk ? 'PASS' : 'FAIL'}`);
 console.log('\n[tests] ===== real-OCR end-to-end checks =====');
-const ocrOk = await runOcrE2e();
+const ocrOk = await runNodeTest('ocr-e2e.mjs', 'OCR e2e');
 console.log(`[tests] OCR e2e: ${ocrOk ? 'PASS' : 'FAIL'}`);
-if (!selftestOk || !ocrOk) {
+if (!selftestOk || !whisperOk || !ocrOk) {
   console.error('[tests] TESTS_FAIL');
   process.exit(1);
 }

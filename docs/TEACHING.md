@@ -242,11 +242,11 @@ These environment variables are for local tests only:
 | `PA_TEST_HOOKS=<path>` | Loads a main-process test hook module. Tests point it to `tests/ocr-e2e-hooks.cjs`; normal runs load nothing. |
 | `PA_TEST_OCR=mismatch` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns `Simulated mismatch`. Tests the OCR check failure path and teach offer. |
 | `PA_TEST_OCR=error` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns an error. Tests the unavailable-check path. |
-| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which exposes `window.__paTest` in the popup for automated tests. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt a test. |
+| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which exposes `window.__paTest` in the popup for automated tests. With the test hook module loaded, Whisper and real microphone capture are skipped so microphone audio cannot interrupt a test. |
 | `PA_OCR_FIXTURE=1` | With the test hook module loaded, opens the rendered OCR test fixture window and enables its after-read swap hook for `tests/ocr-e2e.mjs`. |
 | `PA_OCR_E2E=real\|unavailable\|dpi` | With the test hook module loaded, runs the main-process OCR end-to-end driver and exits. |
 | `PA_USER_DATA=<folder>` | Read by `tests/ocr-e2e-hooks.cjs`: uses an isolated user-data folder for tests. |
-| `PA_SELFTEST=1` + `--smoke` | Runs the renderer self-test (`SELFTEST_PASS` or `SELFTEST_FAIL`) and exits. With the test hook module loaded, the real speech helper is skipped so microphone audio cannot interrupt the run. |
+| `PA_SELFTEST=1` + `--smoke` | Runs the renderer self-test (`SELFTEST_PASS` or `SELFTEST_FAIL`) and exits. With the test hook module loaded, Whisper and real microphone capture are skipped so microphone audio cannot interrupt the run. |
 
 Self-test command from the project folder:
 
@@ -254,7 +254,7 @@ Self-test command from the project folder:
 PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 ```
 
-Full build and tests (built-in self-test plus real OCR end-to-end scenarios):
+Full build and tests (built-in self-test, local Whisper transcription check and real OCR end-to-end scenarios):
 
 ```bash
 npm test

@@ -9,7 +9,7 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.10',
+  version: process.env.PA_VERSION || '0.0.11',
   selftest: process.env.PA_SELFTEST === '1',
   readertest: process.env.PA_READER_TEST === '1',
   smoke: process.env.PA_SMOKE === '1',
@@ -33,12 +33,15 @@ contextBridge.exposeInMainWorld('parachute', {
   onPickMode: (cb) => subscribe('overlay:pickmode', cb),
   sendPicked: (payload) => ipcRenderer.send('overlay:picked', payload),
 
-  // Voice (Windows speech recognition, always listening)
+  // Voice (local Whisper, always listening)
   speechStart: () => ipcRenderer.invoke('speech:start'),
   speechStop: () => ipcRenderer.invoke('speech:stop'),
   speechStatus: () => ipcRenderer.invoke('speech:status'),
+  speechTranscribe: (wav) => ipcRenderer.invoke('speech:transcribe', wav),
   speak: (text) => ipcRenderer.invoke('speech:say', text),
   onSpeech: (cb) => subscribe('speech:event', cb),
+  micGet: () => ipcRenderer.invoke('mic:get'),
+  micSet: (pref) => ipcRenderer.invoke('mic:set', pref),
 
   appInfo: () => ipcRenderer.invoke('app:info'),
   clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),

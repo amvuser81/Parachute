@@ -51,6 +51,20 @@ export interface SpeechStatus {
   error?: string | null;
 }
 
+export interface SpeechTranscribeResult {
+  ok: boolean;
+  text?: string;
+  error?: string;
+  ms?: number;
+}
+
+export interface MicPrefResult {
+  ok: boolean;
+  deviceId: string;
+  label: string;
+  error?: string;
+}
+
 /* ---------------- Fast screen reader (Windows OCR) ---------------- */
 
 export interface ReaderWord {
@@ -229,8 +243,11 @@ export interface ParachuteBridge {
   speechStart: () => Promise<{ ok: boolean; error?: string }>;
   speechStop: () => Promise<{ ok: boolean }>;
   speechStatus: () => Promise<SpeechStatus>;
+  speechTranscribe: (wav: Uint8Array) => Promise<SpeechTranscribeResult>;
   speak: (text: string) => Promise<SpeakResult>;
   onSpeech: (cb: (ev: SpeechEvent) => void) => () => void;
+  micGet: () => Promise<MicPrefResult>;
+  micSet: (pref: { deviceId: string; label: string }) => Promise<MicPrefResult>;
   appInfo: () => Promise<AppInfo>;
   clipboardWrite: (text: string) => Promise<ClipboardWriteResult>;
   log: (msg: string) => void;
