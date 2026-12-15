@@ -69,8 +69,9 @@ function cmdText(pre: string): string {
   return pre
     .toLowerCase()
     .replace(/'/g, '')
+    .replace(/[,.!?;:]+\s*$/g, '')
     .replace(/\s+please$/i, '')
-    .replace(/[.!?]+$/g, '')
+    .replace(/[,.!?;:]+\s*$/g, '')
     .trim();
 }
 
@@ -83,7 +84,8 @@ function cleanPhrase(s: string): string {
     .trim()
     .replace(/^["']+|["']+$/g, '')
     .replace(/[.!?]+$/g, '')
-    .replace(/\s+please$/i, '')
+    .replace(/[\s,]+please$/i, '')
+    .replace(/[,.!?;:]+\s*$/g, '')
     .trim();
 }
 
@@ -312,6 +314,8 @@ function planSingle(input: string): Plan | null {
     make([{ kind: 'native', cmd: { op: 'keys', keys }, note: 'Pressing keys', done }]);
   const win = (k: string, note: string, done: string): Plan =>
     make([{ kind: 'native', cmd: { op: 'win', key: k }, note, done }]);
+  const winstate = (action: 'min' | 'max' | 'rest', note: string, done: string): Plan =>
+    make([{ kind: 'native', cmd: { op: 'winstate', action }, note, done }]);
   const media = (action: string, note: string, done: string): Plan =>
     make([{ kind: 'native', cmd: { op: 'media', action }, note, done }]);
 
@@ -472,13 +476,13 @@ function planSingle(input: string): Plan | null {
   /* ---------- Window and system controls ---------- */
 
   if (/^(?:maximize|maximise|full\s?screen|maximize\s+(?:this|it|the)?\s*(?:window|app)?|make\s+(?:this|it|the\s+window)\s+(?:full\s?screen|maximize|bigger))$/.test(c)) {
-    return win('up', 'Maximizing', 'Maximized the window.');
+    return winstate('max', 'Maximizing', 'Maximized the window.');
   }
   if (/^(?:minimize|minimise|minimize\s+(?:this|it|the)?\s*(?:window|app)?|make\s+(?:this|it|the\s+window)\s+smaller)$/.test(c)) {
-    return win('down', 'Minimizing', 'Minimized the window.');
+    return winstate('min', 'Minimizing', 'Minimized the window.');
   }
   if (/^(?:restore|unmaximize|restore\s+(?:this|it|the)?\s*window)$/.test(c)) {
-    return win('down', 'Restoring', 'Restored the window.');
+    return winstate('rest', 'Restoring', 'Restored the window.');
   }
   if (/^(?:snap|move|push|tile)\s+(?:(?:this|the|it)\s+)?(?:window\s+)?(?:to\s+the\s+)?left$/.test(c)) {
     return win('left', 'Snapping left', 'Snapped the window to the left.');
@@ -783,7 +787,11 @@ export function buildPlan(raw: string, _ctx?: PlanContext): Plan | null {
         ok = false;
         break;
       }
-      if (steps.length) steps.push({ kind: 'wait', ms: 260 });
+      if (steps.length) {
+        const prev = steps[steps.length - 1];
+        const gap = prev.kind === 'native' && prev.cmd.op === 'launch' ? 900 : 260;
+        steps.push({ kind: 'wait', ms: gap });
+      }
       steps.push(...p.steps);
     }
     if (ok && steps.length) {

@@ -163,8 +163,9 @@ function startSpeech() {
     if (speechProc !== proc) return;
     speechProc = null;
     if (speechState !== 'error') {
-      speechState = 'idle';
-      sendSpeechEvent({ type: 'stopped' });
+      speechState = 'error';
+      speechError = 'The voice helper stopped. Click Retry.';
+      sendSpeechEvent({ type: 'error', message: speechError });
     }
   });
   return { ok: true };
@@ -212,7 +213,8 @@ function setReaderState(state, error = null) {
 function stopReader() {
   const proc = readerProc;
   readerProc = null;
-  for (const [, job] of pendingReader) job({ ok: false, error: 'The screen reader stopped.' });
+  const err = readerError || 'The screen reader stopped.';
+  for (const [, job] of pendingReader) job({ ok: false, error: err });
   pendingReader.clear();
   if (proc) {
     try {
@@ -287,13 +289,10 @@ function startReader() {
   proc.on('exit', () => {
     if (readerProc !== proc) return;
     readerProc = null;
-    for (const [, job] of pendingReader) job({ ok: false, error: 'The screen reader stopped.' });
+    const err = readerError || 'The screen reader stopped.';
+    for (const [, job] of pendingReader) job({ ok: false, error: err });
     pendingReader.clear();
-    if (readerState !== 'error') {
-      readerState = 'idle';
-      readerError = null;
-      pushReaderStatus();
-    }
+    if (readerState !== 'error') setReaderState('error', err);
   });
 }
 
@@ -458,6 +457,14 @@ ipcMain.handle('shell:open', (_event, url) => {
 
 ipcMain.on('app:quit', () => app.quit());
 
+ipcMain.on('window:move', (_event, pos) => {
+  if (!mainWindow || mainWindow.isDestroyed() || !pos) return;
+  const x = Math.round(Number(pos.x));
+  const y = Math.round(Number(pos.y));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  mainWindow.setPosition(x, y);
+});
+
 ipcMain.handle('overlay:show', () => showOverlay());
 ipcMain.handle('overlay:hide', () => {
   if (overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
@@ -553,6 +560,9 @@ function createWindow() {
     alwaysOnTop: true,
     hasShadow: false,
     skipTaskbar: false,
+    // Never take focus from the user's open app, so typing, keys and window
+    // commands act on that app and not on the popup.
+    focusable: false,
     title: 'Parachute',
     autoHideMenuBar: true,
     show: false,
@@ -567,7 +577,7 @@ function createWindow() {
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mainWindow.setMenuBarVisibility(false);
 
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.once('ready-to-show', () => mainWindow.showInactive());
   mainWindow.on('closed', () => {
     mainWindow = null;
     app.quit();
@@ -635,8 +645,7 @@ if (!gotLock) {
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+      mainWindow.showInactive();
     }
   });
 

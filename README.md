@@ -12,7 +12,7 @@ Parachute is an independent project. All of its code and its interface are its o
 
 | Area | What Parachute does |
 | --- | --- |
-| Small voice-only popup | A 400×216 always-on-top popup in the bottom-right corner shows **Listening…**, **Working…**, **Paused**, the last heard phrase and the reply. Drag it by its top bar. It has Pause/Resume, Retry (when the voice engine needs it) and Close. There is no text input, no chat and no settings window. |
+| Small voice-only popup | A 400×216 always-on-top popup in the bottom-right corner shows **Listening…**, **Working…**, **Paused**, the last heard phrase and the reply. It appears without taking focus from your open window, so typing, keys and window commands go to your app. Drag it by its top bar. It has Pause/Resume, Retry (when the voice engine needs it) and Close. There is no text input, no chat and no settings window. |
 | Live listening | Windows speech recognition runs continuously from launch. Speak a command at any time; you do not press a button first. |
 | Stop and redirect at once | Say **stop** (or cancel, abort, never mind) to cancel the current task at once. A new command interrupts the current task too, so you can ask for something else straight away. |
 | Ready at launch | The screen reader (Windows OCR), input helper and voice engine all start as the app opens, before the popup appears. "whats on my screen" is read in about half a second. |
@@ -22,7 +22,7 @@ Parachute is an independent project. All of its code and its interface are its o
 | Full PC control | Type text, press keys and shortcuts, scroll, move the mouse, click at exact pixels, pick a point, open apps, folders and websites, search the web or YouTube, switch, close, minimize, maximize, restore and snap windows, show the desktop, lock the PC, control volume and media, read the clipboard, take screenshots and more. |
 | On-screen overlay | A transparent layer draws circles, boxes and labels over your screen for **find**, **click**, **show what you see**, **mark** and **pick a point**. It hides again after each action. |
 | Chained commands | Join two commands with "then": "open notepad then type hello", "find Save then click it", "pick a point then click there". |
-| Pause and resume | Say "pause listening" or "stop listening" to pause the microphone, and "start listening" or "resume listening" to continue. Or press the Pause/Resume button. |
+| Pause and resume | Say "pause listening" or "stop listening" to make Parachute ignore commands, and "start listening" or "resume listening" to continue. Or press the Pause/Resume button. The microphone stays open while paused so Parachute can hear "start listening". |
 | Quit by voice | Say "quit parachute", "exit" or "goodbye" to close the app. |
 
 ---
@@ -38,7 +38,7 @@ The installer is per-user, so it does not need administrator rights. The build i
 - Repository: https://github.com/amvuser81/Parachute
 - Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.6
 - Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.6/Parachute-Setup-0.0.6.exe
-- SHA-256: `d3d84e04e0f59abf3d652445522ec943dda1dad2e308e1847f0eb64281a09ec0` (size 88,096,304 bytes)
+- SHA-256: `e6402fadf03e150fdb387e02f91bd80e14e77abd49f02b771c8e54c24ec329a0` (size 88,097,072 bytes)
 
 Build the installer from source with `npm install` then `npm run dist`.
 
@@ -133,8 +133,8 @@ You can also use `launch` or `start` instead of `open`.
 | Say | Result |
 | --- | --- |
 | `stop` / `stop it` / `cancel` / `abort` / `never mind` | Cancels the current task at once |
-| `pause listening` / `stop listening` | Pauses listening; commands are ignored until you resume |
-| `start listening` / `resume listening` | Resumes listening |
+| `pause listening` / `stop listening` | Ignores commands until you resume (the microphone stays open for "start listening") |
+| `start listening` / `resume listening` | Resumes listening (replies "Still listening." if already listening) |
 | `quit parachute` / `exit` / `goodbye` | Closes Parachute |
 | `open notepad then type hello` | Runs both commands in order |
 | `find Save then click it` | Finds the text, then clicks it |
@@ -148,7 +148,7 @@ Voice uses the Windows speech recognition engine that comes with Windows. No aud
 
 Parachute starts listening as the app opens. If Windows has no speech language installed, or the microphone is not available, the popup shows **Voice is not ready** with the reason and a **Retry** button. To add a speech language, open **Settings > Time & language > Speech** and install your language.
 
-Because the microphone stays open, background speech can be taken as a command. Say **pause listening** (or press Pause) when you do not want Parachute to listen.
+Because the microphone stays open, background speech can be taken as a command. Say **pause listening** (or press Pause) to make Parachute ignore commands until you say **start listening** or **resume listening**.
 
 ## Privacy
 
@@ -214,7 +214,7 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 - When several places on screen match the words you say, Parachute uses the first match OCR finds.
 - Screen reading needs a Windows OCR language pack. English comes with Windows. To add another language, open **Settings > Time & language > Language & region**.
 - The screen reader takes a moment to load at launch. The popup shows an OCR dot that turns green when it is ready; commands that read the screen wait for it.
-- Speech recognition quality depends on your microphone, your Windows speech language and background noise. Use **pause listening** when you talk to other people.
+- Speech recognition quality depends on your microphone, your Windows speech language and background noise. Say **pause listening** (or press Pause) to make Parachute ignore commands while you talk to other people; it still listens for **start listening**.
 - `close <app>` brings the window to the front first and closes it only when it is confirmed in front. It can close apps that are not saved, just like Alt+F4.
 - Elevated apps (Run as administrator) can block simulated input; Parachute sends the same mouse and key input a person would.
 - `type` puts the text on the clipboard and pastes it, so it replaces the clipboard contents.

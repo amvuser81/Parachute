@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   buildPlan,
   isPauseListenPhrase,
@@ -56,6 +56,7 @@ export default function App() {
   const lastTargetRef = useRef<Target | null>(null);
   const runPlanRef = useRef<(text: string) => Promise<string>>(async () => '');
   const handleSpeechRef = useRef<(text: string, confidence?: number) => void>(() => {});
+  const dragRef = useRef<{ screenX: number; screenY: number; winX: number; winY: number } | null>(null);
   const snapshotRef = useRef<Snapshot>({
     busy: false,
     caption: '',
@@ -85,6 +86,35 @@ export default function App() {
   function setPausedBoth(v: boolean) {
     pausedRef.current = v;
     setPaused(v);
+  }
+
+  // The popup never takes focus, so it drags itself instead of using the native
+  // drag region (which does not move a non-focusable window on Windows).
+  function startDrag(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!bridge || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    dragRef.current = { screenX: e.screenX, screenY: e.screenY, winX: window.screenX, winY: window.screenY };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function moveDrag(e: ReactPointerEvent<HTMLDivElement>) {
+    const d = dragRef.current;
+    if (!d || !bridge) return;
+    bridge.moveWindow(Math.round(d.winX + (e.screenX - d.screenX)), Math.round(d.winY + (e.screenY - d.screenY)));
+  }
+
+  function endDrag(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
   }
 
   function pauseListening() {
@@ -415,18 +445,20 @@ export default function App() {
       bridge?.quit();
       return;
     }
-    if (pausedRef.current) {
-      if (isResumeListenPhrase(text)) {
-        setPausedBoth(false);
-        respond('Listening again.');
+    if (isPauseListenPhrase(text)) {
+      if (pausedRef.current) {
+        respond('Listening is already paused. Say "start listening" to resume.');
+      } else {
+        pauseListening();
       }
       return;
     }
-    if (isPauseListenPhrase(text)) {
-      setPausedBoth(true);
-      respond('Listening paused. Say "start listening" to resume.');
+    if (isResumeListenPhrase(text)) {
+      if (pausedRef.current) resumeListening();
+      else respond('Still listening.');
       return;
     }
+    if (pausedRef.current) return;
     if (isStopPhrase(text)) {
       handleStop();
       return;
@@ -583,7 +615,7 @@ export default function App() {
   }
   const hint = !bridge
     ? 'Voice control runs in the installed Parachute app.'
-    : `Say "help" for examples.${readerState === 'ready' ? '' : ' OCR is still loading.'}`;
+    : `Say "help" for examples.${readerState === 'ready' ? '' : readerState === 'error' ? ' OCR is not ready.' : ' OCR is still loading.'}`;
 
   return (
     <div
@@ -594,7 +626,13 @@ export default function App() {
       data-reader={readerState}
       data-paused={paused ? 'true' : 'false'}
     >
-      <div className="pa-pop-top">
+      <div
+        className="pa-pop-top"
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
         <div className="pa-pop-brand">
           <span className={`pa-orb ${phase}`} aria-hidden="true" />
           <span className="pa-pop-name">Parachute</span>

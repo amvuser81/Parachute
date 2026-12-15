@@ -39,7 +39,7 @@ body {
   justify-content: space-between;
   gap: 8px;
   flex: none;
-  -webkit-app-region: drag;
+  cursor: move;
 }
 
 .pa-pop-brand {
@@ -69,7 +69,7 @@ body {
   display: flex;
   align-items: center;
   gap: 5px;
-  -webkit-app-region: no-drag;
+  cursor: default;
 }
 
 .pa-pop-actions button {

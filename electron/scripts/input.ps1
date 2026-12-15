@@ -15,6 +15,7 @@ public static class PaWin {
   [DllImport("user32.dll")] public static extern bool LockWorkStation();
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
@@ -48,6 +49,27 @@ public static class PaWin {
   }
   public static string Cursor() { POINT p; GetCursorPos(out p); return p.X + "," + p.Y; }
   public static bool Lock() { return LockWorkStation(); }
+  static IntPtr lastMin = IntPtr.Zero;
+  public static string WinState(string action) {
+    IntPtr h = GetForegroundWindow();
+    if (action == "rest" && lastMin != IntPtr.Zero && IsWindowVisible(lastMin) && IsIconic(lastMin)) {
+      ShowWindow(lastMin, 9);
+      SetForegroundWindow(lastMin);
+      System.Threading.Thread.Sleep(140);
+      IntPtr fg = GetForegroundWindow();
+      lastMin = IntPtr.Zero;
+      return "ok:" + Title(fg != IntPtr.Zero ? fg : lastMin);
+    }
+    if (h == IntPtr.Zero) return "err:There is no app window in front";
+    string cn = ClassOf(h);
+    if (cn == "Progman" || cn == "Shell_TrayWnd" || cn == "WorkerW") return "err:There is no app window in front";
+    if (action == "min") { ShowWindow(h, 6); lastMin = h; }
+    else if (action == "max") { ShowWindow(h, 3); }
+    else if (action == "rest") { ShowWindow(h, 9); }
+    else return "err:Unknown window action";
+    System.Threading.Thread.Sleep(140);
+    return "ok:" + Title(h);
+  }
   static string Title(IntPtr h) {
     int n = GetWindowTextLength(h);
     if (n <= 0) return "";
@@ -65,9 +87,9 @@ public static class PaWin {
     if (!GetWindowRect(h, out r)) return false;
     return (r.R - r.L) >= 120 && (r.B - r.T) >= 80;
   }
-  public static string Focus(string q) {
+  public static IntPtr FindWindow(string q) {
     q = (q ?? "").Trim().ToLowerInvariant();
-    if (q.Length == 0) return "";
+    if (q.Length == 0) return IntPtr.Zero;
     IntPtr best = IntPtr.Zero;
     int bestScore = 0;
     EnumWindows(delegate(IntPtr h, IntPtr l) {
@@ -90,6 +112,13 @@ public static class PaWin {
       if (score > bestScore) { bestScore = score; best = h; }
       return true;
     }, IntPtr.Zero);
+    return best;
+  }
+  public static bool Gone(IntPtr h) {
+    return h == IntPtr.Zero || !IsWindow(h) || !IsWindowVisible(h);
+  }
+  public static string Focus(string q) {
+    IntPtr best = FindWindow(q);
     if (best == IntPtr.Zero) return "";
     if (IsIconic(best)) ShowWindow(best, 9);
     SetForegroundWindow(best);
@@ -249,6 +278,12 @@ while ($true) {
         Emit @{ id = $id; ok = $true }
       }
       'lock' { [PaWin]::Lock() | Out-Null; Emit @{ id = $id; ok = $true } }
+      'winstate' {
+        $act = ([string]$cmd.action).ToLower()
+        $r = [PaWin]::WinState($act)
+        if ($r.StartsWith('ok:')) { Emit @{ id = $id; ok = $true; title = $r.Substring(3) } }
+        else { Emit @{ id = $id; ok = $false; error = $r.Substring(4) } }
+      }
       'focus' {
         $r = [PaWin]::Focus([string]$cmd.target)
         if ($r.StartsWith('ok:')) { Emit @{ id = $id; ok = $true; title = $r.Substring(3) } }
@@ -256,11 +291,15 @@ while ($true) {
         else { Emit @{ id = $id; ok = $false; error = "No open window matched `"$($cmd.target)`"" } }
       }
       'closeapp' {
-        $r = [PaWin]::Focus([string]$cmd.target)
+        $targetName = [string]$cmd.target
+        $r = [PaWin]::Focus($targetName)
         if ($r.StartsWith('err:')) { throw "Could not bring '$($r.Substring(4))' to the front, so nothing was closed" }
         if (-not $r.StartsWith('ok:')) { throw "No open window matched '$($cmd.target)'" }
+        $h = [PaWin]::FindWindow($targetName)
         Start-Sleep -Milliseconds 180
         [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
+        $waited = 0
+        while (-not [PaWin]::Gone($h) -and $waited -lt 1500) { Start-Sleep -Milliseconds 80; $waited += 80 }
         Emit @{ id = $id; ok = $true; title = $r.Substring(3) }
       }
       'clipread' {
@@ -283,13 +322,8 @@ while ($true) {
         if ($t -match '^https?://' -or $t -match '^(ms-settings|ms-windows-store|ms-photos|ms-clock|outlookcal|outlookmail|spotify|whatsapp|discord|msteams|xbox|steam):') {
           Start-Process $t
         } elseif ($t -match '^[a-z0-9 ./_\\:-]+$') {
-          $done = $false
-          try { Start-Process $t -ErrorAction Stop; $done = $true } catch { $done = $false }
-          if (-not $done) {
-            try { Start-Process 'explorer.exe' ('shell:AppsFolder\' + $t) -ErrorAction Stop; $done = $true } catch { $done = $false }
-          }
-          if (-not $done) { throw "Could not open $t" }
-        } else { throw 'Unsupported target' }
+          try { Start-Process $t -ErrorAction Stop } catch { throw "Could not open $t" }
+        } else { throw "Could not open $t" }
         Emit @{ id = $id; ok = $true; target = $t }
       }
       'screenshot' {

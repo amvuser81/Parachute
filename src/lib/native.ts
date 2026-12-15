@@ -107,6 +107,7 @@ export interface ParachuteBridge {
   screenInfo: () => Promise<ScreenInfo>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   quit: () => void;
+  moveWindow: (x: number, y: number) => void;
   overlayShow: () => Promise<{ ok: boolean }>;
   overlayHide: () => Promise<{ ok: boolean }>;
   overlayDraw: (items: OverlayItem[]) => void;

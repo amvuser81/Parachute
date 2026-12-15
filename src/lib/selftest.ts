@@ -35,6 +35,7 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   };
   const keys = (s: string, k: string) => native(s, 'keys', (c) => c.keys === k);
   const win = (s: string, k: string) => native(s, 'win', (c) => c.key === k);
+  const winstate = (s: string, a: string) => native(s, 'winstate', (c) => c.action === a);
 
   /* Screen reading phrases */
   check('describe: whats on my screen (no apostrophe)', screen('whats on my screen', 'describe'));
@@ -53,6 +54,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('where is the Save button', screen('where is the Save button on my screen', 'locate', 'save'));
   check('click Save', screen('click Save', 'click', 'save'));
   check('click the Save button', screen('click the Save button', 'click', 'save'));
+  check("click Save please? keeps the target", screen('Can you click Save please?', 'click', 'save'));
+  check('click Save, please keeps the target', screen('click Save, please', 'click', 'save'));
   check('click on the Save button', screen('click on the Save button', 'click', 'save'));
   check('double click the Save button', screen('double click the Save button', 'doubleclick', 'save'));
   check('right-click Save', screen('right-click Save', 'rightclick', 'save'));
@@ -109,8 +112,9 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('switch windows', keys('switch windows', '%{TAB}'));
   check('close this window', keys('close this window', '%{F4}'));
   check('close notepad', native('close notepad', 'closeapp', (c) => c.target === 'notepad'));
-  check('maximize', win('maximize', 'up'));
-  check('minimize the window', win('minimize the window', 'down'));
+  check('maximize', winstate('maximize', 'max'));
+  check('minimize the window', winstate('minimize the window', 'min'));
+  check('restore', winstate('restore', 'rest'));
   check('snap left', win('snap left', 'left'));
   check('snap this window to the right', win('snap this window to the right', 'right'));
   check('show the desktop', win('show the desktop', 'd'));
@@ -152,6 +156,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
         st[2].cmd.op === 'type' &&
         st[2].cmd.text === 'hello',
     );
+    const gap = st[1];
+    check('chain waits longer after opening an app', !!gap && gap.kind === 'wait' && gap.ms >= 800);
     const st2 = steps('find Save then click it');
     check(
       'chain: find Save then click it',
@@ -167,6 +173,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('stop listening is not stop', !isStopPhrase('stop listening'));
   check('pause listening', isPauseListenPhrase('stop listening'));
   check('start listening', isResumeListenPhrase('start listening'));
+  check('resume listening', isResumeListenPhrase('resume listening'));
+  check('stop listening is a pause phrase', isPauseListenPhrase('stop listening'));
   check('quit parachute', isQuitPhrase('quit parachute'));
   check('close is not quit', !isQuitPhrase('close'));
   check('step label', stepLabel({ kind: 'screen', action: 'click', query: 'save' }) === 'Clicking "save"');

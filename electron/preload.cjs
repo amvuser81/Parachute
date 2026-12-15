@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('parachute', {
   screenInfo: () => ipcRenderer.invoke('native:screen'),
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),
   quit: () => ipcRenderer.send('app:quit'),
+  moveWindow: (x, y) => ipcRenderer.send('window:move', { x, y }),
 
   // Overlay window
   overlayShow: () => ipcRenderer.invoke('overlay:show'),
