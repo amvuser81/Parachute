@@ -121,6 +121,24 @@ npm run dist       # build the NSIS installer into release/
 node node_modules/electron/install.js
 ```
 
+### Signing a build
+
+Release builds are signed with the self-signed certificate `CN=amvuser81` in the current user's Windows certificate store. Without the certificate, `npm run dist` still builds, but the installer comes out unsigned.
+
+In PowerShell, from the project folder:
+
+```powershell
+$pw = 'choose-a-password'
+$pwd = ConvertTo-SecureString $pw -AsPlainText -Force
+$cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object { $_.Subject -eq 'CN=amvuser81' } | Select-Object -First 1
+Export-PfxCertificate -Cert $cert -FilePath "$env:TEMP\amvuser81.pfx" -Password $pwd
+$env:CSC_LINK = "$env:TEMP\amvuser81.pfx"
+$env:CSC_KEY_PASSWORD = $pw
+npm run dist
+```
+
+Check the signed installer (the name shows the version): `Get-AuthenticodeSignature release\Parachute-Setup-*.exe` must show `Valid` and signer `CN=amvuser81`. Delete `amvuser81.pfx` after the build.
+
 ## How it is built
 
 - **Electron 33** shell with a React 18 + TypeScript renderer (Vite).
