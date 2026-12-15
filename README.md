@@ -14,7 +14,7 @@ Parachute is an independent project. All of its code and its interface are its o
 | --- | --- |
 | Small voice-only popup | A 400×216 always-on-top popup in the bottom-right corner shows **Listening…**, **Working…**, **Paused**, the last heard phrase, the reply and action buttons when needed. It appears without taking focus from your open window, so typing, keys and window commands go to your app. Because it never takes focus, Windows shows no taskbar button for it; use the tray icon to show it again. Drag it by its top bar. It has Pause/Resume, Retry (when the voice engine needs it), Close and a **Mic** button that opens a microphone picker. There is no text input, no chat and no settings window. |
 | Tray icon | A Parachute icon in the Windows notification area shows the popup (and moves it back on-screen if it was dragged away), opens **Teach Parachute new tasks with Freebuff**, pauses or resumes listening, and quits the app. Click or double-click the icon to show the popup. On Windows 11 it may sit in the tray overflow menu; drag it onto the taskbar to keep it visible. |
-| Live listening | Local Whisper speech recognition runs continuously from launch. Speak a command at any time; you do not press a button first. The popup shows the microphone in use and a live input meter, then shows **Hearing you…** and **Transcribing…** while it works. Use **Mic** to pick another input from the connected microphones. Parachute remembers the choice and falls back to Automatic if that microphone is gone. Automatic skips virtual inputs such as Steam Streaming Microphone. |
+| Live listening | Local Whisper speech recognition runs continuously from launch. Speak a command at any time; you do not press a button first. The popup shows the microphone in use and a live input meter, then shows **Hearing you…** and **Transcribing…** while it works. Use **Mic** to pick another input from the connected microphones. Parachute remembers the choice; if that microphone is gone or busy, it uses Automatic for that session and tries the saved microphone again at the next launch. Automatic skips virtual inputs such as Steam Streaming Microphone. |
 | Stop and redirect at once | Say **stop** (or cancel, abort, never mind) to cancel the current task at once. A new command interrupts the current task too, so you can ask for something else straight away. |
 | Ready at launch | The screen reader (Windows OCR), input helper and voice engine all start as the app opens, before the popup appears. "whats on my screen" is read in about half a second. |
 | Natural phrasing | Apostrophes are optional: "whats on my screen", "what's on my screen?" and "what is on the screen" all work. Wake words ("Hey Parachute"), polite lead-ins ("Can you ...") and final punctuation are ignored. |
@@ -34,16 +34,16 @@ Parachute is an independent project. All of its code and its interface are its o
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.11.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.11/Parachute-Setup-0.0.11.exe) (119 MB).
+1. Download the installer: [Parachute-Setup-0.0.12.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.12/Parachute-Setup-0.0.12.exe) (119 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu. The popup appears in the bottom-right corner with a tray icon and starts listening.
 
 The installer is per-user, so it does not need administrator rights. The build is signed with a self-signed certificate for amvuser81, so Windows may still show a SmartScreen warning: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.11
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.11/Parachute-Setup-0.0.11.exe
-- SHA-256: `ebe70688a9ce8272b54825065d985145e081b90f467d5860a43ee2de0c53ba00` (size 118893704 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.12
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.12/Parachute-Setup-0.0.12.exe
+- SHA-256: `ff110f4c5e78de77423f68e76e4ecedc06088b9ff933f698fd114b56f47c7ba2` (size 118893760 bytes)
 - Teach with Freebuff, skill format and confidence scores: [docs/TEACHING.md](docs/TEACHING.md)
 - Freebuff skill-writing instructions: [docs/FREEBUFF_SKILLS.md](docs/FREEBUFF_SKILLS.md)
 - Log fields, test flags and troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
@@ -303,7 +303,7 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 - Screen reading needs a Windows OCR language pack. English comes with Windows. To add another language, open **Settings > Time & language > Language & region**.
 - The screen reader takes a moment to load at launch. The popup shows an OCR `2×` badge whose dot turns teal when it is ready; commands that read the screen wait for it.
 - Speech recognition quality depends on your microphone and background noise. The bundled small English Whisper model works offline; it may take a few seconds to transcribe a command on a slower CPU. Say **pause listening** (or press Pause) to make Parachute ignore commands while you talk to other people; it still listens for **start listening**.
-- Parachute uses the Windows default microphone at first. Use **Mic** in the popup to choose another connected input. Virtual inputs are listed after real microphones and marked **Virtual input**. The choice is saved in `%APPDATA%\Parachute\mic.json`; if that microphone gets a new Windows ID, Parachute finds it by name and saves the new ID. If it is missing or busy, Parachute resets to Automatic and uses the best available physical microphone.
+- Parachute uses the Windows default microphone at first. Use **Mic** in the popup to choose another connected input. Virtual inputs are listed after real microphones and marked **Virtual input**. The choice is saved in `%APPDATA%\Parachute\mic.json`; if that microphone gets a new Windows ID, Parachute finds it by name and saves the new ID. If it is missing or busy, Parachute uses Automatic for that session and tries the saved microphone again at the next launch. Choosing **Automatic** in the picker clears the saved choice.
 - `close <app>` brings the window to the front first and closes it only when it is confirmed in front. It can close apps that are not saved, just like Alt+F4.
 - Elevated apps (Run as administrator) can block simulated input; Parachute sends the same mouse and key input a person would.
 - `type` puts the text on the clipboard and pastes it, so it replaces the clipboard contents.

@@ -36,7 +36,7 @@ There is also a development console output with the same lines, prefixed with `[
 | `[app] voice mic: <name>` | The popup opened this microphone. Use **Mic** in the popup to pick another input. Automatic skips virtual inputs such as Steam Streaming Microphone when a physical microphone exists. |
 | `[app] voice mic pick: <name>` / `[app] voice mic pick: automatic` | You chose a microphone from the popup picker, or switched back to Automatic. The choice is saved for the next launch. |
 | `[app] voice mic pick updated: <name>` | The saved microphone got a new Windows ID, so Parachute found it by name, opened it and saved the new ID. |
-| `[app] voice mic pick reset: saved microphone unavailable, using automatic` | The saved microphone could not open (unplugged or busy), so the popup switched back to Automatic and logged the microphone it opened. |
+| `[app] voice mic pick fallback: saved microphone unavailable, using automatic for this session` | The saved microphone could not open (unplugged or busy), so the popup used Automatic for this session and logged the microphone it opened. The saved choice stays in `%APPDATA%\Parachute\mic.json` and is tried again at the next launch. Choosing Automatic in the picker clears the saved choice. |
 | `[app] voice heard "<text>" (N ms)` | Whisper transcribed a spoken command and the popup sent it to the command planner. N is the local transcription time in milliseconds. |
 | `[app] voice transcribe failed: ...` / `[app] voice capture error: ...` | Microphone capture or local transcription failed. The popup shows **Voice is not ready** and **Retry**. |
 | `[app] plan start source=built-in\|skill:<id> confidence=0.75..1.00 steps=N phrase="..."` | A task started, with the plan source, confidence and step count. |
@@ -96,7 +96,7 @@ Popup shows **Voice is not ready** with **Retry**. The log has `voice capture er
 
 - Look at the log line near the error. A microphone permission error means Windows blocked microphone access for desktop apps: open **Settings > Privacy & security > Microphone**, turn on microphone access and **Let desktop apps access your microphone**, then select **Retry**.
 - Check the microphone is connected and not used only by another app. If the log says `Microphone is busy or not working`, close other apps that use the microphone.
-- The log line `voice mic: <name>` shows which microphone Parachute opened. If it is a virtual device such as Steam Streaming Microphone, open **Settings > System > Sound > Input** and choose your real microphone as the default input, then select **Retry**. Parachute also tries to skip known virtual inputs.
+- The log line `voice mic: <name>` shows which microphone Parachute opened. Use **Mic** in the popup to choose your real microphone from the list. **Automatic** skips known virtual inputs such as Steam Streaming Microphone. You can also choose your real microphone as the default input under **Settings > System > Sound > Input**.
 - Whisper needs no Windows speech language pack. If the log says `The Whisper voice files are missing.` or `Whisper did not start in time`, reinstall Parachute; the installer includes the Whisper engine and English model.
 - If transcription is slow, your CPU is busy or the command was long. The popup shows **Transcribing…** until it finishes; wait for the reply before the next command.
 - Select **Retry** or restart Parachute.

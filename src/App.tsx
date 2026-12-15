@@ -432,9 +432,9 @@ export default function App() {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return Promise.resolve();
     return navigator.mediaDevices.enumerateDevices().then(
       (raw) => {
-        setMicrophones(
-          pickableMicrophones(raw.filter((d) => d.kind === 'audioinput').map((d) => ({ deviceId: d.deviceId, label: d.label }))),
-        );
+        const list = pickableMicrophones(raw.filter((d) => d.kind === 'audioinput').map((d) => ({ deviceId: d.deviceId, label: d.label })));
+        // Names can be blank before permission is granted or during a device change; keep the last good list.
+        if (list.length) setMicrophones(list);
       },
       () => {},
     );
@@ -453,7 +453,6 @@ export default function App() {
     const id = deviceId || '';
     const picked = id ? microphones.find((d) => d.deviceId === id) : null;
     const next: SavedMic = { deviceId: id, label: picked ? picked.label : '' };
-    const prev = preferredMicRef.current.deviceId;
     micTouchedRef.current = true;
     preferredMicRef.current = next;
     setPreferredMic(next);
@@ -462,7 +461,7 @@ export default function App() {
       void bridge.micSet(next).catch(() => {});
       bridge.log(`voice mic pick: ${id ? clip(next.label || id, 80) : 'automatic'}`);
     }
-    if (id === prev) return;
+    // Always restart capture when the user picks a mic, even the same one, so it can recover from an error.
     setVoiceError(null);
     setMicLevel(0);
     startVoiceRef.current?.();
@@ -1803,10 +1802,10 @@ export default function App() {
         },
         onPreferredMissing: () => {
           if (!active) return;
+          // Use Automatic for this session but keep the saved mic so it can return when reconnected.
           preferredMicRef.current = EMPTY_MIC;
           setPreferredMic(EMPTY_MIC);
-          void b.micSet(EMPTY_MIC).catch(() => {});
-          b.log('voice mic pick reset: saved microphone unavailable, using automatic');
+          b.log('voice mic pick fallback: saved microphone unavailable, using automatic for this session');
         },
         onPhase: (phase) => {
           if (active) setVoicePhase(phase);
@@ -2216,7 +2215,7 @@ export default function App() {
               ))}
               {!microphones.length ? (
                 <div className="pa-mic-empty" data-pa="popup.micEmpty">
-                  No microphones found yet. Check Windows microphone access, then click Retry.
+                  No microphones found yet. Check Windows microphone access.
                 </div>
               ) : null}
             </div>
