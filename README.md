@@ -32,16 +32,16 @@ Parachute is an independent desktop app. All of its code, its interface and the 
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.3.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.3/Parachute-Setup-0.0.3.exe) (88 MB).
+1. Download the installer: [Parachute-Setup-0.0.4.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.4/Parachute-Setup-0.0.4.exe) (88 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu.
 
-The installer is per-user, so it does not need administrator rights. The build is unsigned, so Windows SmartScreen may warn: choose **More info** then **Run anyway**.
+The installer is per-user, so it does not need administrator rights. The build is signed with a self-signed certificate for amvuser81, so Windows may still show a SmartScreen warning: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.3
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.3/Parachute-Setup-0.0.3.exe
-- SHA-256: `4609525a26abd63f542cd99db98a61bb8d85f606d84b612d8a9a01360d7aad8b` (size 88,075,140 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.4
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.4/Parachute-Setup-0.0.4.exe
+- SHA-256: `6994a6fb6cc2461b250934b720537e5bc71eff8cd8c3540b7b11df7d95ea8324` (size 88,112,608 bytes)
 
 Build the installer from source with `npm install` then `npm run dist`.
 
