@@ -20,6 +20,9 @@ import {
 import {
   buildFreebuffPrompt,
   COPY_INSTRUCTION,
+  FREEBUFF_SKILLS_GUIDE_URL,
+  skillChangeAnnouncement,
+  skillFilePath,
   draftToSkill,
   isAgreementPhrase,
   isApproveWorkflowPhrase,
@@ -364,6 +367,8 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     check('skill import: empty steps are rejected', !noSteps.ok);
     const badUrl = parseSkillJson('{"name":"Bad URL","steps":[{"op":"openUrl","url":"file:///C:/Windows"}]}');
     check('skill import: non-web URL is rejected', !badUrl.ok);
+    const badSchema = parseSkillJson('{"schema":true,"name":"Bad schema","steps":[{"op":"wait","ms":10}]}');
+    check('skill import: non-numeric schema is rejected', !badSchema.ok && /unsupported skill schema/i.test(badSchema.error));
     const badId = parseSkillJson('{"id":"../../evil","name":"Bad id","steps":[{"op":"wait","ms":10}]}');
     check('skill import: unsafe id is sanitized', badId.ok && !badId.skill.id.includes('/') && !badId.skill.id.includes('..'));
     const notJson = parseSkillJson('just some words, no skill here');
@@ -394,12 +399,29 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     };
     const draft = makeDraft('print my report', [skill]);
     draft.steps.push({ op: 'clickText', text: 'Save' }, { op: 'verifyText', text: 'Saved' });
-    const prompt = buildFreebuffPrompt(draft, [skill]);
+    const dir = 'C:\\Users\\demo\\AppData\\Roaming\\Parachute\\skills';
+    const prompt = buildFreebuffPrompt(draft, [skill], dir);
     check('template starts with the copy instruction', prompt.startsWith(COPY_INSTRUCTION));
     check('template includes recorded steps', prompt.includes('Click text "Save"') && prompt.includes('Verify text "Saved"'));
     check('template includes schema and allowed steps', prompt.includes('"schema": 1') && prompt.includes('"op":"verifyText"') && prompt.includes('"op":"clickText"'));
     check('template lists existing skills', prompt.includes('existing-skill'));
-    check('template asks for one JSON code block', prompt.includes('```json'));
+    check('template tells Freebuff to read the GitHub skill-writing guide', prompt.includes(FREEBUFF_SKILLS_GUIDE_URL));
+    check('template gives Freebuff the exact absolute skill file path', prompt.includes(skillFilePath(dir, draft.id)) && prompt.includes('Skills folder: ' + dir));
+    check('template asks Freebuff to write the file directly and not paste JSON back', prompt.includes('Write one valid Parachute skill JSON file to this exact path') && prompt.includes('Do not paste the JSON back to me'));
+    check('skill file path joins folder and id with a Windows separator', skillFilePath(dir, 'save-invoice') === dir + '\\save-invoice.json');
+    const fallbackPrompt = buildFreebuffPrompt(draft, [skill]);
+    check('template fallback shows the standard Parachute skills folder', fallbackPrompt.includes('%APPDATA%\\Parachute\\skills'));
+    const announceOne = skillChangeAnnouncement([{ ...skill, id: 'new-skill', name: 'New Skill', phrases: ['run new skill'] }], []);
+    check('audio announcement: one new skill', announceOne === 'New skill added: New Skill. Say run new skill to run it.');
+    const announceMany = skillChangeAnnouncement([
+      { ...skill, id: 'a', name: 'Alpha', phrases: ['run alpha'] },
+      { ...skill, id: 'a', name: 'Alpha', phrases: ['run alpha'] },
+      { ...skill, id: 'b', name: 'Beta', phrases: ['run beta'] },
+    ], []);
+    check('audio announcement: multiple new skills are deduplicated and counted once', announceMany === '2 new skills added: Alpha, Beta.');
+    const announceUpdated = skillChangeAnnouncement([], [{ ...skill, id: 'new-skill', name: 'New Skill', phrases: ['run new skill'] }]);
+    check('audio announcement: one updated skill', announceUpdated === 'Skill updated: New Skill. Say run new skill to run it.');
+    check('audio announcement: empty change is silent', skillChangeAnnouncement([], []) === '');
     const saved = draftToSkill(draft);
     check('draft becomes a local skill', saved.schema === 1 && saved.id === draft.id && saved.source === 'local' && saved.steps.length === 2);
     check(

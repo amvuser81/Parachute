@@ -23,9 +23,9 @@ Parachute is an independent project. All of its code and its interface are its o
 | Full PC control | Type text, press keys and shortcuts, scroll, move the mouse, click at exact pixels, pick a point, open apps, folders and websites, search the web or YouTube, switch, close, minimize, maximize, restore and snap windows, show the desktop, lock the PC, control volume and media, read the clipboard, take screenshots and more. |
 | On-screen overlay | A transparent layer draws circles, boxes and labels over your screen for **find**, **click**, **show what you see**, **mark** and **pick a point**. It hides again after each action. |
 | Chained commands | Join two commands with "then": "open notepad then type hello", "find Save then click it", "pick a point then click there". After opening an app, Parachute waits until the new window is in front before it types. "find X then click it" uses a quick locate step (about 0.3 s before the click instead of 2.2 s) and picks a standalone button label over the same word inside a sentence. |
-| Teach Parachute new tasks with Freebuff | **Makes verifiable repeatable tasks less repetitive.** Opens the Freebuff referral link in your default browser, waits with an internal ping until Freebuff is ready, shows a copyable template for Freebuff, records your clicks and spoken steps on a full-screen overlay, and saves the workflow as a local skill when you tap **Approve this workflow**. Stop button, voice **stop**, and window close cancel cleanly, and teach mode can start again at any time. |
+| Teach Parachute new tasks with Freebuff | **Makes verifiable repeatable tasks less repetitive.** Opens the Freebuff referral link in your default browser, waits with an internal ping until Freebuff is ready, and gives you a template that tells Freebuff to read the detailed GitHub guide and write the skill file directly into your Parachute skills folder. Parachute watches the folder, speaks an audible confirmation when a new skill arrives, and records your clicks and spoken steps on a full-screen overlay. Skills are saved as local JSON files when you tap **Approve this workflow**. Stop button, voice **stop**, and window close cancel cleanly, and teach mode can start again at any time. |
 | Confidence scores and teach offer | Unknown phrases and screen targets need an internal confidence score before a task starts or continues (0.75 for commands, 0.80 for screen targets). If a score is too low, Parachute replies exactly `Sorry, but I was unable to complete your requested task; would you like to teach this task?` and waits for an answer. Agreement (yes, yeah, sure, ok, okay, I guess and others) starts teach mode; otherwise Parachute waits for a new command. |
-| Install skills easily | Skills are simple JSON files stored in `%APPDATA%\Parachute\skills`. Import from a `.json` file, paste the JSON or the whole Freebuff reply, or drag a file onto the teach window. Importing the same `id` updates the skill. Only safe declarative steps are allowed: no scripts, installers or arbitrary code, and `launch` steps are limited to built-in apps, folders, sites and web/protocol links. |
+| Install skills easily | Skills are simple JSON files stored in `%APPDATA%\Parachute\skills`. Freebuff can write the file directly into that folder from the copied prompt; Parachute detects it without a restart and says an audible confirmation with the phrase to run it. Updates with the same `id` are detected too. You can also import from a `.json` file, paste the JSON, or drag a file onto the teach window as a backup. Only safe declarative steps are allowed: no scripts, installers or arbitrary code, and `launch` steps are limited to built-in apps, folders, sites and web/protocol links. |
 | Pause and resume | Say "pause listening" or "stop listening" to make Parachute ignore commands, and "start listening" or "resume listening" to continue. Or press the Pause/Resume button. The microphone stays open while paused so Parachute can hear "start listening". |
 | Quit by voice | Say "quit parachute", "exit" or "goodbye" to close the app. |
 
@@ -33,17 +33,18 @@ Parachute is an independent project. All of its code and its interface are its o
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.7.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.7/Parachute-Setup-0.0.7.exe) (88 MB).
+1. Download the installer: [Parachute-Setup-0.0.8.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.8/Parachute-Setup-0.0.8.exe) (88 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu. The popup appears in the bottom-right corner with a tray icon and starts listening.
 
 The installer is per-user, so it does not need administrator rights. The build is signed with a self-signed certificate for amvuser81, so Windows may still show a SmartScreen warning: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.7
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.7/Parachute-Setup-0.0.7.exe
-- SHA-256: `4be01f389fb90af7ef003c468b7d321e3c767912bc6517961918d6fc822f62cf` (size 88182264 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.8
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.8/Parachute-Setup-0.0.8.exe
+- SHA-256: `9bc4e998af0bbb7cccad74e55325b5d76b3f2b0b7283f2589f6dd5cfd92f5eef` (size 88185576 bytes)
 - Teach with Freebuff, skill format and confidence scores: [docs/TEACHING.md](docs/TEACHING.md)
+- Freebuff skill-writing instructions: [docs/FREEBUFF_SKILLS.md](docs/FREEBUFF_SKILLS.md)
 - Log fields, test flags and troubleshooting: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
 Build the installer from source with `npm install` then `npm run dist`.
@@ -163,14 +164,15 @@ Teach mode turns a task you show or speak into a local, reusable skill.
 
    **Copy this text into a new chat on Freebuff, answer all its questions as thoroughly as possible.**
 
-   Select **Copy text for Freebuff**. The template explains the skill format to Freebuff, lists every allowed step, includes any steps you recorded and lists installed skills. It updates after each recorded step.
-4. **Record the workflow.** Select **Record task steps** (or say `record workflow`). The teach window hides and the recording overlay says:
+   Select **Copy text for Freebuff** and paste it into a new Freebuff chat. The template links to the detailed agent guide [docs/FREEBUFF_SKILLS.md](docs/FREEBUFF_SKILLS.md) and gives Freebuff the exact absolute `Skills folder:` path and `Write the skill file to: ...\<id>.json` target for this PC. It explains the skill format, lists every allowed step, includes any steps you recorded and lists installed skills. It updates after each recorded step.
+4. **Freebuff writes the skill directly.** Freebuff writes the finished `.json` file into the Parachute skills folder shown in the teach window. You do not copy JSON out of Freebuff. Parachute watches the folder, validates the file, updates **Installed skills** and speaks an audible confirmation: **New skill added: <name>. Say <first phrase> to run it.** A changed file with the same `id` speaks **Skill updated: …**. Invalid files are skipped and logged, not announced.
+5. **Record the workflow.** Select **Record task steps** (or say `record workflow`). The teach window hides and the recording overlay says:
 
    **Please speak or click on the area that needs to be interacted with, when I have recorded this path I will say "Proceed".**
 
    Click or speak each step. Clicks are labelled with OCR (`clickText`) or saved as exact pixels (`clickPoint`). Spoken steps include `type hello`, `press ctrl s`, `wait 2 seconds`, `verify text Saved`, `open notepad`, `switch to notepad`, `scroll down 3`, and `say Done`. Use **Proceed**, **Undo last** (`undo last step`), **Stop**, or **Approve this workflow** (or say `approve this workflow`). Continue until you tap **Approve this workflow**.
-5. **Review and run.** Approval saves the skill to `%APPDATA%\Parachute\skills\<id>.json` and reopens the teach window. Edit the task name and voice phrases, then select **Save details**. Say one of the skill phrases to run it.
-6. **Import skills.** Select **Import skill file…** (or say `import a skill`), paste the JSON or the whole Freebuff reply and select **Install pasted skill**, or drag a `.json` file onto the teach window. Importing a skill with the same `id` updates it. Only safe declarative steps are accepted: no scripts, installers or arbitrary code, and `launch` steps are limited to built-in apps, folders, sites and web/protocol links.
+6. **Review and run.** Approval saves the skill to `%APPDATA%\Parachute\skills\<id>.json` and reopens the teach window. Edit the task name and voice phrases, then select **Save details**. Say one of the skill phrases to run it. Skills added by Freebuff are also ready to run as soon as the audible confirmation plays.
+7. **Manual import (backup and shared skills).** If Freebuff cannot write the file, select **Import skill file…** (or say `import a skill`), paste the JSON and select **Install pasted skill**, or drag a `.json` file onto the teach window. Importing a skill with the same `id` updates it. Only safe declarative steps are accepted: no scripts, installers or arbitrary code, and `launch` steps are limited to built-in apps, folders, sites and web/protocol links.
 
 Supported teach-mode and skill phrases:
 
@@ -203,9 +205,10 @@ Because the microphone stays open, background speech can be taken as a command. 
 - Parachute does not stream or record your screen. There is no screen video feed.
 - Screen reading uses Windows OCR on your computer. Each read is kept in memory for the moment it takes and is never stored or sent anywhere.
 - Microphone audio is processed by Windows speech recognition on your computer and is never written to disk or sent anywhere.
-- Parachute has no analytics, no accounts and makes no network requests of its own. The only link it opens is the Freebuff referral link in your default web browser when you use Teach Parachute new tasks with Freebuff.
+- Parachute has no analytics, no accounts and makes no network requests of its own. The only link it opens is the Freebuff referral link in your default web browser when you use Teach Parachute new tasks with Freebuff. Freebuff reads the public skill-writing guide from GitHub and writes the skill file on your computer.
 - The Freebuff wait ping only checks local processes, install folders and known local files. It does not contact Freebuff or verify an account.
-- Taught skills and imported skills are stored only on this computer in `%APPDATA%\Parachute\skills`.
+- Taught skills, imported skills and Freebuff-written skills are stored only on this computer in `%APPDATA%\Parachute\skills`. Parachute watches that folder locally for `.json` file changes.
+- Audible skill confirmations use Windows speech synthesis on your computer with an installed Windows voice. They are not sent to a network service.
 - The local log in `%APPDATA%\Parachute\logs\parachute.log` stores command phrases, replies, confidence scores, teach stages, skill names and ids, and error messages. It does not store microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 - Screenshots you ask for are saved locally in `Pictures\Parachute`.
 - The clipboard is used when you type text or ask what is on the clipboard.
@@ -223,7 +226,7 @@ npm start          # run Electron on the built files
 npm run dist       # build the NSIS installer into release/
 ```
 
-Run the built-in self-test (command parsing, confidence, skill import, teach phrases, template and popup layout):
+Run the built-in self-test (command parsing, confidence, skill import, direct-write template path, skill-change announcements, teach phrases and popup layout):
 
 ```bash
 PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
@@ -258,7 +261,7 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 ## How it is built
 
 - **Electron 33** shell with a React 18 + TypeScript renderer (Vite). The renderer has three pages: the small popup, the Teach with Freebuff window (`teach.html`), and the transparent overlay (`overlay.html`).
-- `electron/main.cjs` owns the popup window, the teach window, the overlay window, the tray icon and three long-lived PowerShell helpers. It copies the helper scripts, then starts the screen reader, the input helper and the speech helper at once, before the popup loads, so OCR, input and voice are warm when the app opens. It also stores local skills in `%APPDATA%\Parachute\skills`, handles skill import dialogs, opens the Freebuff referral link through `shell.openExternal`, runs the local Freebuff wait probe, and writes the rotating local log.
+- `electron/main.cjs` owns the popup window, the teach window, the overlay window, the tray icon, three long-lived PowerShell helpers and a one-shot speech-output helper. It copies the helper scripts, then starts the screen reader, the input helper and the speech helper at once, before the popup loads, so OCR, input and voice are warm when the app opens. It also stores local skills in `%APPDATA%\Parachute\skills`, watches that folder for direct Freebuff writes, speaks audible skill confirmations with Windows speech synthesis (`electron/scripts/say.ps1`), handles skill import dialogs, opens the Freebuff referral link through `shell.openExternal`, runs the local Freebuff wait probe, and writes the rotating local log.
 - `electron/preload.cjs` exposes the typed bridge for speech, screen reading, input, skills, teach mode, the overlay, tray state and logging.
 - `electron/scripts/screen.ps1` uses Windows OCR (`Windows.Media.Ocr`) and Win32 window calls to read the primary screen in about half a second. It masks the popup so Parachute never reads its own text, and returns word boxes for click labelling and target matching.
 - `electron/scripts/speech.ps1` runs Windows `System.Speech` dictation (no apostrophes are needed in commands) as a continuous loop and streams recognized phrases to the app. It stops on its own if the app closes.
@@ -266,17 +269,21 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 - `src/lib/agent.ts` is the command planner. It normalizes the spoken phrase (apostrophes, punctuation, wake words), matches an exact taught phrase first, then built-in command chains and single commands, then fuzzy skill phrases, and assigns a confidence score. A partial skill phrase never takes over a built-in command. It supports more than 60 command patterns, chaining with "then", quick locate in chains, a 450 ms post-launch gap, `wait` and `verify text`.
 - `src/lib/reader.ts` matches OCR words and lines with confidence scores. Standalone labels beat the same word inside a longer sentence, close labels get a partial score, and `wordAtPoint` labels recorded overlay clicks.
 - `src/lib/skills.ts` defines the safe schema 1 skill format, validates and normalizes skill JSON, matches skill phrases and converts a skill into plan steps.
-- `src/lib/teach.ts` holds the Freebuff referral link, exact prompt/reply text, agreement and teach-command parsers, the Freebuff template builder, draft helpers and spoken-step-to-skill conversion.
-- `src/App.tsx` runs plans, checks confidence before and during tasks, handles the teach state machine (waiting ping, copy window, recording, review), saves and imports skills, shows tray/teach actions, and paints the popup.
-- `src/teach.tsx` and `src/teach.css` are the Teach with Freebuff window: instruction, template copy, recording button, workflow details, file/paste/drop import, recorded steps and installed skills.
+- `src/lib/teach.ts` holds the Freebuff referral link, the public GitHub instructions URL, exact prompt/reply text, agreement and teach-command parsers, the direct-write Freebuff template builder, skill-change announcement text, draft helpers and spoken-step-to-skill conversion.
+- `src/App.tsx` runs plans, checks confidence before and during tasks, handles the teach state machine (waiting ping, copy window, recording, review), applies live skills-folder changes, speaks audible confirmations, saves and imports skills, shows tray/teach actions, and paints the popup.
+- `src/teach.tsx` and `src/teach.css` are the Teach with Freebuff window: instruction, direct-write template copy with the exact skills folder path, recording button, workflow details, backup file/paste/drop import, recorded steps and a live installed skills list.
+- `docs/FREEBUFF_SKILLS.md` is the detailed public guide for Freebuff and other coding agents: how to find the correct Parachute skills folder, safe atomic writes, schema rules, updates, and failure recovery.
 - `src/overlay.ts` and `overlay.html` draw circles, boxes and labels on the transparent overlay and provide the recording overlay with click capture, step list, draggable bottom bar, Proceed, Undo last, Approve this workflow and Stop.
-- `src/lib/selftest.ts` holds the built-in self-test for commands, confidence, skill import, teach phrases, template and popup layout.
+- `src/lib/selftest.ts` holds the built-in self-test for commands, confidence, skill import, direct-write template path, skill-change announcement text, teach phrases and popup layout.
 
 ## Limits
 
 - Parachute reads the primary screen only. It cannot read hidden text, and OCR can misread small, low-contrast or stylised text.
 - When several places on screen match the words you say, Parachute prefers an exact standalone label, then the best confidence score, then the first match OCR finds. Targets below 0.80 confidence are not clicked; teach mode is offered instead.
 - Recording captures clicks and spoken steps, not keys typed into another app. Add `type` or `keys` steps by voice, or let Freebuff add them to the JSON.
+- Parachute does not click or type inside Freebuff. You paste the copied prompt into a new Freebuff chat yourself. This avoids sending text to the wrong Freebuff chat or another window. Freebuff then writes the skill file directly.
+- The skills-folder watcher runs only while Parachute is open. A valid skill file written while Parachute is closed loads at the next launch without an audible announcement. Existing skills are not announced at startup; only new or changed files detected while running are announced.
+- Audible confirmations use the default Windows speech synthesis voice. If speech output fails, the log shows `say failed`; the new skill still loads and appears in the Teach window.
 - A `launch` step stops the chain if a new window does not come to the front within 5 seconds. It never falls back to an old window.
 - `clickPoint` steps use exact screen pixels and can miss if a window moves. Prefer `clickText` when a label is visible.
 - The Freebuff wait ping checks local processes, install folders and Downloads only. It does not verify that you downloaded, signed up for, or signed in to Freebuff. Choose **I have Freebuff** to continue by hand.

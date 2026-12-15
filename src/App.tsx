@@ -10,7 +10,7 @@ import {
   type ScreenAction,
   type Step,
 } from './lib/agent';
-import { bridge, type OverlayItem, type ReaderStatus, type SpeechStatus } from './lib/native';
+import { bridge, type OverlayItem, type ReaderStatus, type SkillsChangedEvent, type SpeechStatus } from './lib/native';
 import {
   clip,
   describeReader,
@@ -43,6 +43,7 @@ import {
   planToSkillSteps,
   RECORD_HINT,
   RECORD_PROMPT,
+  skillChangeAnnouncement,
   stepLabelForSkill,
   TASK_FAILED_REPLY,
   type OverlayTeachAction,
@@ -77,7 +78,9 @@ interface Snapshot {
   teachStage: TeachStage;
   pendingTeach: PendingTeach | null;
   actions: string[];
+  lastSpoken: string | null;
   teach: {
+    skillsDir: string;
     stage: TeachStage;
     draft: SkillDraft | null;
     steps: SkillStep[];
@@ -165,6 +168,8 @@ export default function App() {
   const [recordingStatus, setRecordingStatusState] = useState('');
   const recordingStatusRef = useRef('');
   const lastOpenedUrlRef = useRef<string | null>(null);
+  const skillsDirRef = useRef('');
+  const lastSpokenRef = useRef<string | null>(null);
   const lastOverlayRef = useRef<TeachOverlayState>(EMPTY_OVERLAY);
   const overlayTeachActiveRef = useRef(false);
 
@@ -177,6 +182,7 @@ export default function App() {
   const handleSpeechRef = useRef<(text: string, confidence?: number) => void>(() => {});
   const startTeachRef = useRef<(trigger?: string, source?: string) => Promise<void>>(async () => {});
   const teachEventRef = useRef<(ev: TeachAction | { type: string; [key: string]: unknown }) => void>(() => {});
+  const skillsChangedRef = useRef<(ev: SkillsChangedEvent) => void>(() => {});
   const overlayActionRef = useRef<(ev: OverlayTeachAction) => void>(() => {});
   const dragRef = useRef<{ screenX: number; screenY: number; winX: number; winY: number } | null>(null);
   const waitTokenRef = useRef(0);
@@ -228,7 +234,7 @@ export default function App() {
     return {
       stage: teachStageRef.current,
       draft: d,
-      template: buildFreebuffPrompt(d, skillsRef.current),
+      template: buildFreebuffPrompt(d, skillsRef.current, skillsDirRef.current),
       wait: waitRef.current,
       waitMessage: waitCaptionRef.current,
       skills: skillsRef.current,
@@ -267,6 +273,7 @@ export default function App() {
     return b.skillsList().then(
       (r) => {
         if (r.ok) {
+          if (r.dir) skillsDirRef.current = r.dir;
           setSkills(r.skills);
           pushTeachUi();
         }
@@ -275,6 +282,32 @@ export default function App() {
       () => skillsRef.current,
     );
   }
+
+  function announceSkillChange(ev: SkillsChangedEvent) {
+    const b = bridge;
+    if (!b || !ev) return;
+    if (ev.dir) skillsDirRef.current = ev.dir;
+    const added = Array.isArray(ev.added) ? ev.added : [];
+    const updated = Array.isArray(ev.updated) ? ev.updated : [];
+    const removed = Array.isArray(ev.removed) ? ev.removed : [];
+    setSkills(Array.isArray(ev.skills) ? ev.skills : []);
+    pushTeachUi();
+    b.log(
+      `skills: live change added=${added.map((s) => s.id).join(',') || 'none'} updated=${updated.map((s) => s.id).join(',') || 'none'} removed=${removed.join(',') || 'none'}`,
+    );
+    const msg = skillChangeAnnouncement(added, updated);
+    if (!msg) return;
+    lastSpokenRef.current = msg;
+    b.log(`announce: ${clip(msg, 180)}`);
+    b.speak(msg).then(
+      (r) => {
+        if (!r || !r.ok) b.log(`speak failed: ${r && r.error ? r.error : 'unknown error'}`);
+      },
+      (err: unknown) => b.log(`speak error: ${err instanceof Error ? err.message : String(err)}`),
+    );
+    if (!busyRef.current && teachStageRef.current === 'idle' && !pendingTeachRef.current) respond(msg);
+  }
+  skillsChangedRef.current = announceSkillChange;
 
   // The popup never takes focus, so it drags itself instead of using the native
   // drag region (which does not move a non-focusable window on Windows).
@@ -1040,7 +1073,7 @@ export default function App() {
     setRecordingStatusState('');
     setCaption('');
     setTeachStage('review');
-    const msg = `Workflow approved and saved as skill "${saved.name}". Copy the updated text into Freebuff, or import a skill file.`;
+    const msg = `Workflow approved and saved as skill "${saved.name}". Copy the updated text into Freebuff so Freebuff can write the skill file directly, or import a skill file.`;
     respond(msg);
     pushTeachUi();
     await b.teachShow();
@@ -1388,6 +1421,7 @@ export default function App() {
     });
     const offReader = b.onReader((s) => setReader(s));
     const offTeach = b.onTeachEvent((ev) => teachEventRef.current(ev));
+    const offSkillsChanged = b.onSkillsChanged((ev) => skillsChangedRef.current(ev));
     const offOverlayTeach = b.onOverlayTeachAction((ev) => overlayActionRef.current(ev));
     const offTray = b.onTray((ev) => {
       if (!ev) return;
@@ -1430,6 +1464,7 @@ export default function App() {
     b.skillsList().then(
       (r) => {
         if (alive && r.ok) {
+          if (r.dir) skillsDirRef.current = r.dir;
           setSkills(r.skills);
           pushTeachUi();
         }
@@ -1441,6 +1476,7 @@ export default function App() {
       offSpeech();
       offReader();
       offTeach();
+      offSkillsChanged();
       offOverlayTeach();
       offTray();
       if (waitTimerRef.current !== null) window.clearTimeout(waitTimerRef.current);
@@ -1494,7 +1530,9 @@ export default function App() {
     teachStage,
     pendingTeach,
     actions: actionIds,
+    lastSpoken: lastSpokenRef.current,
     teach: {
+      skillsDir: skillsDirRef.current,
       stage: teachStage,
       draft:
         teachStage === 'idle'
@@ -1502,7 +1540,7 @@ export default function App() {
           : { ...draft, phrases: [...draft.phrases], steps: [...draft.steps] },
       steps: teachStage === 'idle' ? [] : [...draft.steps],
       stepLabels: teachStage === 'idle' ? [] : draft.steps.map(stepLabelForSkill),
-      template: teachStage === 'idle' ? '' : buildFreebuffPrompt(draft, skills),
+      template: teachStage === 'idle' ? '' : buildFreebuffPrompt(draft, skills, skillsDirRef.current),
       skills: skills.map((s) => ({ id: s.id, name: s.name, phrases: [...s.phrases], steps: s.steps.length, source: s.source })),
       wait: waitInfo,
       waitCaption,

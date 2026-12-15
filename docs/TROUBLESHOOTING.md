@@ -54,9 +54,17 @@ There is also a development console output with the same lines, prefixed with `[
 | `teach: workflow approved id=<id> steps=N` | You tapped **Approve this workflow** and the skill was saved. |
 | `skills: saved "<name>" id=<id> steps=N source=local\|imported` | Main process wrote a skill file to `%APPDATA%\Parachute\skills\<id>.json`. |
 | `skills: save failed: ...` | Main process could not write the file (disk, permissions, invalid shape). |
+| `skills: watcher started dir=<path> files=N` | The live skills-folder watcher started at launch with N existing files. |
+| `skills: changed added=<ids> updated=<ids> removed=<ids>` | A file was added, changed, or removed outside the app (for example by Freebuff). |
+| `skills: file removed <file>` | A `.json` skill file disappeared from the skills folder. |
+| `skills: watcher error: ...` / `skills: watcher unavailable, using polling: ...` | The file-system watcher had a problem. The one-second folder check still runs. |
+| `skills: skipped invalid file <file>: ...` | A JSON file in the skills folder was ignored (at startup, on import, or after an invalid external write). The reason follows. |
+| `skills: live change added=<ids> updated=<ids> removed=<ids>` | Renderer applied a live folder change. |
+| `announce: <text>` | Parachute is about to speak an audible skill confirmation. |
+| `say start: <text>` / `say done` | Windows speech synthesis started and finished reading the confirmation. |
+| `say failed: ...` / `say failed code=N: ...` | Speech output failed; the skill still loaded. A test flag logs `say [test]: <text>` instead. |
 | `[app] skill import parse failed (pasted text): ...` | A pasted or dropped skill failed validation. The reason lists the bad field or op. |
 | `skills: import file selected <name> (N bytes)` | File picker returned a skill file. |
-| `skills: skipped invalid file <file>: ...` | A JSON file in the skills folder was ignored at startup. The reason follows. |
 | `teach: cancelled` | Stop button, voice stop, Escape, close button, or app shutdown cancelled teach mode. |
 | `teach: window closed` | The teach window close handle (or Alt+F4) was pressed. The app cancels and stays running. |
 | `teach: closed after save` / `closed before save` | **Done** or the close button ended teach mode. |
@@ -132,13 +140,28 @@ The popup never takes focus, so Windows does not show a taskbar button for it. T
 - Spoken steps work during recording: `click Save`, `type hello`, `press ctrl s`, `wait 2 seconds`, `verify text Saved`, `open notepad`, `switch to notepad`, `say Done`. Other phrases get a hint and do not add a step.
 - Typing done physically inside another app is not recorded. Add a `type` or `keys` step by voice, or let Freebuff add it in the JSON.
 
+### Freebuff wrote a skill but Parachute did not load or speak it
+
+- Check the log for `skills: watcher started dir=...`. The folder in that line must match the `Skills folder:` line in the copied template.
+- Check the log for `skills: changed added=<id>` and `say start:` / `say done`. If those lines are missing, Parachute did not see a file change.
+- The file must be directly inside the skills folder, end in `.json`, and its name must exactly match `<id>.json` for the `id` inside the file. Temporary files such as `.json.tmp` are ignored.
+- The JSON must be valid schema 1: `schema` must be the number `1` (not `true` or text), with `id`, `name`, `phrases`, and `steps` containing only the allowed ops. Optional `description` must be text up to 300 characters, `createdAt` / `updatedAt` must be ISO 8601 timestamps, and `source` must be `local`, `imported`, or `freebuff`. Look for `skills: skipped invalid file <file>: ...` for the exact reason. Manual import accepts aliases such as `click`; direct files require `clickText`.
+- Existing files present at startup load silently without an announcement. Only files added or changed while Parachute is open are announced.
+- If the log shows `say failed`, check that Windows has a speech voice installed (Settings > Time & language > Speech). The skill is still installed even when audio fails.
+- In tests, `PA_TEST_SAY=1` logs `say [test]: <text>` and plays no audio.
+- If Parachute was closed when Freebuff wrote the file, the skill loads at the next launch. The Teach window shows it in **Installed skills**.
+
 ### Skill import fails
 
-The message in the teach window and the log line `skill import parse failed` give the exact reason.
+The message in the teach window and the log line `skill import parse failed` give the exact reason. Direct-file errors appear in the log as `skills: skipped invalid file <file>: <reason>`; messages such as `Unsupported skill schema` and `Step N ...` use the same rules below but are stricter about exact op names and required fields.
 
 | Message | Fix |
 | --- | --- |
-| `Unsupported skill schema "..."` | Use `"schema": 1` (or omit it on import). |
+| `Unsupported skill schema "..."` / `Unsupported skill schema. Parachute reads schema 1.` | Use the number `"schema": 1` (or omit it on manual import). Do not use `true` or text. |
+| `The file name must match the skill id (...)` | Rename the file to exactly `<id>.json` using the lowercase `id` inside the JSON. |
+| `The skill description must be text (300 characters max).` | Shorten `description` or make it a string. |
+| `The skill createdAt must be an ISO 8601 timestamp.` / `... updatedAt ...` | Use an ISO timestamp such as `2026-12-15T08:00:00.000Z`, or remove the field. |
+| `The skill source must be local, imported, or freebuff.` | Use `"local"`, `"imported"`, or `"freebuff"`, or remove `source`. |
 | `Step N has an unsupported "op": "..."` | Use only: `launch`, `focus`, `clickText`, `clickPoint`, `type`, `keys`, `scroll`, `wait`, `openUrl`, `verifyText`, `say`. |
 | `The skill needs a non-empty "name".` | Add a name (80 characters max). |
 | `The skill needs a non-empty "steps" list.` / `The skill has too many steps (80 max).` | Add 1 to 80 steps. |
@@ -169,6 +192,7 @@ Importing a skill with the same `id` replaces it in place. `skills: saved ... so
 | `PA_TEST_FREEBUFF=missing` | Wait ping always reports missing. Test waiting, Stop, and self-recovery. |
 | `PA_TEST_FREEBUFF=found` | Wait ping immediately reports running. |
 | `PA_TEST_FREEBUFF=delay2` | Wait ping reports missing on checks 1 and 2, then running on check 3. Test auto-advance. |
+| `PA_TEST_SAY=1` | Simulates speech output. No audio plays; the log shows `say [test]: <text>`. |
 | `PA_READER_TEST=1` | Adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. Real microphone audio is not used. |
 | `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. |
 
@@ -184,8 +208,9 @@ Look for `SELFTEST_PASS` and the check count. A failure prints `[selftest] FAIL 
 
 With `PA_READER_TEST=1` and `--remote-debugging-port=9224`:
 
-- `window.parachute.appInfo()` returns version, whether packaged, `tray`, `skillsDir`, `userData`, `logPath`, `lastExternalUrl`, and `trayTooltip`.
-- `__paTest.state()` returns the popup state: `busy`, `reply`, `heard`, `teachStage`, `pendingTeach`, `actions`, and `teach` (`stage`, `draft`, `steps`, `template`, `skills`, `wait`, `waitCaption`, `recordingStatus`, `lastOpenedUrl`, `overlayActive`, `overlayState`).
+- `window.parachute.appInfo()` returns version, whether packaged, `tray`, `skillsWatcher`, `skillsDir`, `userData`, `logPath`, `lastExternalUrl`, and `trayTooltip`.
+- `__paTest.state()` returns the popup state: `busy`, `reply`, `heard`, `teachStage`, `pendingTeach`, `actions`, `lastSpoken`, and `teach` (`skillsDir`, `stage`, `draft`, `steps`, `template`, `skills`, `wait`, `waitCaption`, `recordingStatus`, `lastOpenedUrl`, `overlayActive`, `overlayState`).
+- To test direct skill writes, write a valid schema 1 skill JSON file into `skillsDir` from another process and watch `__paTest.state()` for the new skill, `lastSpoken`, and the log lines `skills: changed` and `say [test]` (with `PA_TEST_SAY=1`).
 - Teach and overlay windows have their own DevTools targets (`teach.html`, `overlay.html`) when open.
 
 ### Checking a release build
@@ -197,4 +222,4 @@ With `PA_READER_TEST=1` and `--remote-debugging-port=9224`:
 
 ## Privacy of the log
 
-The log stays on this computer at `%APPDATA%\Parachute\logs`. It stores recognized command phrases, replies, confidence scores, skill names and ids, and error messages. It does not record microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. Delete `parachute.log` and `parachute.log.old` at any time; Parachute creates a new log at the next action.
+The log stays on this computer at `%APPDATA%\Parachute\logs`. It stores recognized command phrases, replies, confidence scores, skill names and ids, audible confirmation text, and error messages. It does not record microphone audio or screen images. Clipboard text can appear in a reply when you ask what is on the clipboard. Delete `parachute.log` and `parachute.log.old` at any time; Parachute creates a new log at the next action.

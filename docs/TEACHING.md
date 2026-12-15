@@ -2,7 +2,7 @@
 
 **Makes verifiable repeatable tasks less repetitive.**
 
-Teach mode turns a task you show or speak into a local Parachute skill. Parachute opens Freebuff in your default browser so you can use Freebuff to write or improve the skill file, then records the steps with you and saves a reusable, verifiable workflow on this computer.
+Teach mode turns a task you show or speak into a local Parachute skill. Parachute opens Freebuff in your default browser and gives Freebuff a detailed prompt that tells it to write the skill file directly into the Parachute skills folder. Parachute detects the new file, says an audible confirmation, and can run the skill without a restart.
 
 ## How to start teach mode
 
@@ -42,16 +42,40 @@ The teach window opens with this exact heading:
 
 > Copy this text into a new chat on Freebuff, answer all its questions as thoroughly as possible.
 
-**Copy text for Freebuff** copies a template that explains how to implement a taught skill. It includes:
+**Copy text for Freebuff** copies a template that tells Freebuff to install the skill directly. It includes:
 
+- A link to the detailed GitHub guide for Freebuff: `https://raw.githubusercontent.com/amvuser81/Parachute/main/docs/FREEBUFF_SKILLS.md`.
+- The exact absolute `Skills folder` path for this user and the exact `Write the skill file to: ...\<id>.json` target path.
+- Rules to write the skill JSON file directly into that folder with a temporary file and rename, and not to paste JSON back to you when the write succeeds.
 - The task name, voice phrases, original request, and recorded steps.
 - Any skills already installed, so Freebuff can update one by `id`.
 - The full Parachute schema 1 format and every allowed step type.
-- Rules: reply with one JSON code block, add waits and `verifyText` steps, use safe steps only, and ask clarifying questions when needed.
+- Rules to add waits and `verifyText` steps, use safe steps only, and ask clarifying questions when needed.
 
-The template updates again after each recorded step or edit. **Open Freebuff again** reopens the referral link.
+The teach window shows `Freebuff writes to: <skills folder>`. The template updates again after each recorded step or edit. **Open Freebuff again** reopens the referral link.
 
-## 3. Record the workflow
+The public agent guide is [FREEBUFF_SKILLS.md](FREEBUFF_SKILLS.md). It explains the correct `%APPDATA%\Parachute\skills` folder, the difference from the Parachute program folder, safe atomic writes, every schema rule, and how to recover if a write fails.
+
+## 3. Freebuff writes the skill directly
+
+Freebuff should write the finished file to `<skills folder>\<id>.json`. For a typical user this is:
+
+`C:\Users\<name>\AppData\Roaming\Parachute\skills\<skill-id>.json`
+
+Parachute watches this folder while it runs (a file-system watcher plus a one-second check). When a new valid `.json` file appears:
+
+1. Parachute validates it with the strict direct-file rules in [FREEBUFF_SKILLS.md](FREEBUFF_SKILLS.md): the file name must be exactly `<id>.json`, `schema` must be the number `1`, all required fields and exact op names must be present, and optional fields must follow their rules. A valid skill is added to the installed skills list in the Teach window.
+2. Parachute speaks an audible confirmation through Windows speech synthesis: `New skill added: <name>. Say <first phrase> to run it.`
+3. When idle, the popup also shows that message. The log records `skills: changed added=<id>`, `announce: ...`, and `say start` / `say done`.
+4. You can say the new skill phrase right away. No restart is needed.
+
+When Freebuff writes a changed file with the same `id`, Parachute reloads it and says `Skill updated: <name>. Say <first phrase> to run it.` Writing identical content again is silent. Existing skills loaded at startup are not announced.
+
+Invalid files are skipped, logged as `skills: skipped invalid file <file>: <reason>`, and not announced. Temporary files that do not end in `.json` are ignored, so Freebuff can write safely with a `.json.tmp` file and rename it. Files written with a UTF-8 byte order mark are accepted. Removing a skill file removes it from the installed list without a spoken message.
+
+**If Freebuff cannot write the file**, it should show one JSON block in chat. Use section 6 below to import it by hand.
+
+## 4. Record the workflow
 
 Select **Record task steps** (or say `record workflow` in the teach window). The teach window hides and a full-screen recording overlay appears. The overlay bar sits at the bottom center so it does not cover top toolbars; drag it by its title to move it.
 
@@ -85,7 +109,7 @@ Overlay controls and voice phrases:
 
 Recording a click does not click the real window underneath. Parachute reads the screen with OCR to label the clicked area, then records the step. If a spoken phrase is not a supported step, the overlay explains what it can record and does not add a step.
 
-## 4. Approve, review and edit
+## 5. Approve, review and edit
 
 When you tap **Approve this workflow**, Parachute saves the skill as a local JSON file in:
 
@@ -95,9 +119,9 @@ The teach window opens again with the approved state, the recorded steps, the up
 
 To run a saved skill, say one of its phrases while the popup is listening. A skill plan passes the same confidence checks as a built-in command.
 
-## 5. Import skills from Freebuff or other users
+## 6. Import skills from Freebuff or other users (manual backup)
 
-Ask Freebuff (or a friend) for one skill JSON code block. Install it in any of these ways:
+Direct writes from Freebuff are the normal path. Use this section if Freebuff cannot write to the skills folder, or to install a skill shared by another person. Ask for one skill JSON code block and install it in any of these ways:
 
 1. **Import skill file…** in the teach window or say `import a skill`. Pick a `.json` file.
 2. **Paste** the JSON, or the whole Freebuff reply, into the paste box and select **Install pasted skill**. Parachute extracts the JSON from a fenced code block and ignores text around it.
@@ -113,6 +137,7 @@ Validation and safety:
 - `phrases` is optional on import and defaults to the task name when missing (1 to 12 phrases, each 120 characters max).
 - `launch` targets in skill files are limited to built-in app names, folders, built-in site names, allowed Windows protocol links, and `http(s)` URLs. Local paths and arbitrary programs are not allowed.
 - Only declarative step types are allowed. Skills cannot run scripts, installers or arbitrary code.
+- Direct files written by Freebuff are stricter than the manual import box: the file name must exactly match `id + ".json"`, `schema` must be the number `1` (not `true` or text), and the file must include `id`, `name`, `phrases` and `steps` with exact op names such as `clickText` (the `click` alias and automatic id/phrase defaults apply only to manual import). Optional metadata is checked when present: `description` text (300 characters max), ISO 8601 `createdAt` / `updatedAt`, and `source` set to `local`, `imported`, or `freebuff`.
 
 ## Skill file format (schema 1)
 
@@ -179,6 +204,8 @@ The file rotates to `parachute.log.old` when it passes 512 KB. The log includes:
 - Every plan start (built-in or skill id, confidence, steps), task done, confidence block before start, and mid-run stop with confidence and reason.
 - Every screen OCR action with timing, confidence, threshold, and match reason.
 - Freebuff link attempts, wait ping counts, download state, detection evidence, stage changes, copy stage mode, recording steps, undo, approval, skill saves, and cancellations.
+- Skill folder watcher start, external additions, updates, removals, skipped invalid files, and file read errors.
+- Audible confirmation announcements and speech output start, done, or failure lines.
 - Skill import parse/save errors with the reason.
 
 Open the log from Explorer or PowerShell:
@@ -197,6 +224,7 @@ These environment variables are for local tests only:
 | `PA_TEST_FREEBUFF=missing` | Wait ping always reports Freebuff missing. |
 | `PA_TEST_FREEBUFF=found` | Wait ping reports Freebuff running immediately. |
 | `PA_TEST_FREEBUFF=delay2` | Wait ping reports missing for the first two checks, then running on check 3. |
+| `PA_TEST_SAY=1` | Speech output is simulated: no audio plays, and the log shows `say [test]: <text>`. |
 | `PA_READER_TEST=1` | Exposes `window.__paTest` in the popup for automated tests. |
 | `PA_SELFTEST=1` + `--smoke` | Runs the renderer self-test (`SELFTEST_PASS` or `SELFTEST_FAIL`) and exits. |
 
@@ -213,4 +241,7 @@ PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 - `clickPoint` steps use exact pixels. They can miss if the window moves or the screen resolution changes. Prefer `clickText` when a label is visible.
 - OCR can misread small, low-contrast, or stylised text. Parachute stops and offers teach mode instead of clicking when confidence is below `0.80`.
 - Voice recognition and links need a working microphone and default browser. The wait ping only checks local processes and files; it does not verify a Freebuff account.
+- The skills watcher only runs while Parachute is open. A skill file written while Parachute is closed loads at the next launch without an audible confirmation.
+- Audible confirmations use the default Windows speech synthesis voice. If no voice is installed, the log shows `say failed`; the new skill still loads and shows in the Teach window.
+- Parachute does not click or type inside Freebuff. You copy the prompt into a new Freebuff chat yourself; this avoids sending text to the wrong window or chat.
 - The popup never takes focus, so it has no taskbar button. Use the tray icon to show it.

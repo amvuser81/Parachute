@@ -20,6 +20,39 @@ export const TASK_FAILED_REPLY =
 
 export const FREEBUFF_FEATURE_LINE = 'Makes verifiable repeatable tasks less repetitive.';
 
+export const FREEBUFF_SKILLS_GUIDE_URL =
+  'https://raw.githubusercontent.com/amvuser81/Parachute/main/docs/FREEBUFF_SKILLS.md';
+export const FREEBUFF_SKILLS_GUIDE_PAGE =
+  'https://github.com/amvuser81/Parachute/blob/main/docs/FREEBUFF_SKILLS.md';
+export const DEFAULT_SKILLS_DIR = '%APPDATA%\\Parachute\\skills';
+
+export function skillFilePath(skillsDir?: string | null, id?: string): string {
+  const dir = (skillsDir || '').trim().replace(/[\\/]+$/, '') || DEFAULT_SKILLS_DIR;
+  const sep = dir.includes('/') && !dir.includes('\\') ? '/' : '\\';
+  return `${dir}${sep}${(id || 'skill-id').trim() || 'skill-id'}.json`;
+}
+
+export function skillChangeAnnouncement(added: Skill[], updated: Skill[]): string {
+  const uniq = (list: Skill[]): Skill[] => {
+    const seen = new Set<string>();
+    const out: Skill[] = [];
+    for (const s of list || []) {
+      if (!s || seen.has(s.id)) continue;
+      seen.add(s.id);
+      out.push(s);
+    }
+    return out;
+  };
+  const a = uniq(added);
+  const u = uniq(updated).filter((s) => !a.some((x) => x.id === s.id));
+  const label = (s: Skill) => `${s.name || s.id}${s.phrases && s.phrases[0] ? `. Say ${s.phrases[0]} to run it.` : '.'}`;
+  if (a.length === 1) return `New skill added: ${label(a[0])}`;
+  if (a.length > 1) return `${a.length} new skills added: ${a.map((s) => s.name || s.id).join(', ')}.`;
+  if (u.length === 1) return `Skill updated: ${label(u[0])}`;
+  if (u.length > 1) return `${u.length} skills updated: ${u.map((s) => s.name || s.id).join(', ')}.`;
+  return '';
+}
+
 export type TeachStage = 'idle' | 'waiting' | 'copy' | 'recording' | 'review';
 
 export interface SkillDraft {
@@ -457,14 +490,25 @@ function stepToSkill(st: Step, isOpenCommand: boolean): SkillStep | null {
 
 /* ---------------- Freebuff prompt template ---------------- */
 
-export function buildFreebuffPrompt(draft: SkillDraft, skills: Skill[]): string {
+export function buildFreebuffPrompt(draft: SkillDraft, skills: Skill[], skillsDir?: string): string {
   const name = draft.name.trim() || 'Taught task';
   const phrases = draft.phrases.map((p) => p.trim()).filter(Boolean);
+  const dir = (skillsDir || '').trim().replace(/[\\/]+$/, '') || DEFAULT_SKILLS_DIR;
+  const targetPath = skillFilePath(dir, draft.id);
   const lines: string[] = [];
   lines.push(COPY_INSTRUCTION);
   lines.push('');
   lines.push('You are helping me add a reusable, verifiable voice skill to Parachute, a Windows voice-control app.');
-  lines.push('Turn the workflow below into one valid Parachute skill JSON object that I can import into the app.');
+  lines.push('Install the skill directly into my Parachute skills folder. Do not ask me to copy JSON out of Freebuff when you can write the file.');
+  lines.push('');
+  lines.push('HOW TO INSTALL IT DIRECTLY (most important):');
+  lines.push(`1. First read the detailed Freebuff instructions: ${FREEBUFF_SKILLS_GUIDE_URL}`);
+  lines.push(`2. Write one valid Parachute skill JSON file to this exact path: ${targetPath}`);
+  lines.push(`   Skills folder: ${dir}`);
+  lines.push('   This is the user\u2019s Parachute skills folder under AppData\\Roaming\\Parachute\\skills. Do not write into the Parachute program install folder, the repo, or any other folder.');
+  lines.push('3. The file must be named after the skill id: ' + draft.id + '.json. Write it safely with a temporary file in the same folder, then rename it to the .json file.');
+  lines.push('4. Parachute watches this folder. It detects the file automatically and speaks an audible confirmation ("New skill added: ...") when the new skill is accepted. Do not paste the JSON back to me when the write succeeds.');
+  lines.push('5. If you cannot write the file, tell me why and show me one JSON block to import by hand.');
   lines.push('');
   lines.push('Task name: ' + name);
   lines.push('What I will say to run it: ' + (phrases.length ? phrases.map((p) => `"${p}"`).join(', ') : '(not set yet)'));
@@ -517,16 +561,17 @@ export function buildFreebuffPrompt(draft: SkillDraft, skills: Skill[]): string 
   lines.push('- {"op":"verifyText","text":"Saved"}  (checks OCR after the step; if not found with confidence, the task stops and offers teaching)');
   lines.push('- {"op":"say","text":"Done."}');
   lines.push('');
-  lines.push('Rules:');
-  lines.push('- Reply with one JSON object inside one ```json code block. Put no other code in it.');
+  lines.push('Rules for the skill file:');
+  lines.push('- Write the JSON object directly to the exact .json path above. Do not wrap the file contents in code fences.');
+  lines.push('- Use the exact field and op names above: schema 1, id, name, phrases, steps. Use only the allowed ops.');
   lines.push('- Keep 1 to ' + MAX_SKILL_STEPS + ' steps. Use clickText when the control has a visible text label.');
   lines.push('- Add wait steps (about 500 to 1500 ms) after launching, switching windows, or clicking something that opens a window.');
   lines.push('- Add verifyText steps where the task has a clear visible result, so the task is verifiable.');
   lines.push('- Make phrases short, natural to say, and different from Parachute built-in commands.');
   lines.push('- Ask me clarifying questions if the workflow is incomplete. Explain any step you add.');
-  lines.push('- Do not write scripts, code, installers, or commands outside this JSON format.');
+  lines.push('- Do not write scripts, code, installers, or commands outside this JSON format. Local paths and arbitrary programs are not allowed in launch steps.');
   lines.push('');
-  lines.push('I will import your JSON with the "Import skill file" or "Install pasted skill" button in Parachute, or by dragging the .json file onto the Teach window.');
+  lines.push('After writing the file, tell me the path and the phrase to run the skill. Parachute will announce the new skill by voice when it detects the file.');
   return lines.join('\n');
 }
 

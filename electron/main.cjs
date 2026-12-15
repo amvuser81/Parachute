@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 
 const isDev = process.env.PA_DEV === '1';
@@ -77,6 +78,12 @@ let trayPaused = false;
 let lastExternalUrl = null;
 let freebuffProbeChecks = 0;
 let freebuffDetectedLogged = false;
+let sayProc = null;
+let skillsWatcher = null;
+let skillsPollTimer = null;
+let skillsScanTimer = null;
+let skillsWatcherStarted = false;
+let skillWatchMap = new Map();
 
 /* ---------------- Local log (error tracking) ---------------- */
 
@@ -162,9 +169,19 @@ function validateSkillStep(s, index) {
 
 function validateSkillShape(o) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) return 'A skill must be a JSON object.';
-  if (Number(o.schema) !== 1) return 'Unsupported skill schema. Parachute reads schema 1.';
+  if (o.schema !== 1) return 'Unsupported skill schema. Parachute reads schema 1.';
   if (typeof o.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(o.id)) return 'The skill id is missing or invalid.';
   if (typeof o.name !== 'string' || !o.name.trim() || o.name.length > 80) return 'The skill needs a name (80 characters max).';
+  if (o.description !== undefined && (typeof o.description !== 'string' || o.description.length > 300)) {
+    return 'The skill description must be text (300 characters max).';
+  }
+  const isoTime = (v) =>
+    typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/.test(v) && Number.isFinite(Date.parse(v));
+  if (o.createdAt !== undefined && !isoTime(o.createdAt)) return 'The skill createdAt must be an ISO 8601 timestamp.';
+  if (o.updatedAt !== undefined && !isoTime(o.updatedAt)) return 'The skill updatedAt must be an ISO 8601 timestamp.';
+  if (o.source !== undefined && !['local', 'imported', 'freebuff'].includes(o.source)) {
+    return 'The skill source must be local, imported, or freebuff.';
+  }
   if (!Array.isArray(o.phrases) || !o.phrases.length || o.phrases.length > 12) return 'The skill needs 1 to 12 voice phrases.';
   if (o.phrases.some((p) => typeof p !== 'string' || !p.trim() || p.length > 120)) return 'Each voice phrase must be text of 120 characters or fewer.';
   if (!Array.isArray(o.steps) || !o.steps.length || o.steps.length > 80) return 'The skill needs 1 to 80 steps.';
@@ -178,6 +195,38 @@ function validateSkillShape(o) {
   return null;
 }
 
+function sortSkills(skills) {
+  return skills.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+}
+
+function sha256Text(text) {
+  return crypto.createHash('sha256').update(String(text), 'utf8').digest('hex');
+}
+
+function readSkillFile(fileName) {
+  const full = path.join(SKILLS_DIR, fileName);
+  const stat = fs.statSync(full);
+  if (!stat.isFile()) return { valid: false, error: 'not a file', sig: null };
+  if (stat.size > MAX_SKILL_FILE_BYTES) return { valid: false, error: 'too large', sig: `big:${stat.size}:${stat.mtimeMs}` };
+  const raw = fs.readFileSync(full, 'utf8');
+  // Windows PowerShell 5 "Set-Content -Encoding UTF8" writes a BOM; accept it for direct Freebuff writes.
+  const text = raw.replace(/^\uFEFF/, '');
+  const sig = sha256Text(text);
+  if (text.length > MAX_SKILL_JSON_CHARS) return { valid: false, error: 'The skill file is too large (300 KB max).', sig };
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return { valid: false, error: `invalid JSON: ${err && err.message ? err.message : String(err)}`, sig };
+  }
+  const err = validateSkillShape(parsed);
+  if (err) return { valid: false, error: err, sig };
+  if (fileName !== parsed.id + '.json') {
+    return { valid: false, error: `The file name must match the skill id (${parsed.id}.json).`, sig };
+  }
+  return { valid: true, raw: text, sig, skill: parsed };
+}
+
 function listSkillsFromDisk() {
   const skills = [];
   try {
@@ -185,14 +234,9 @@ function listSkillsFromDisk() {
     const files = fs.readdirSync(SKILLS_DIR).filter((f) => f.toLowerCase().endsWith('.json'));
     for (const f of files.slice(0, 250)) {
       try {
-        const raw = fs.readFileSync(path.join(SKILLS_DIR, f), 'utf8');
-        if (raw.length > MAX_SKILL_FILE_BYTES) {
-          paLog(`skills: skipped file ${f}: too large`);
-          continue;
-        }
-        const s = JSON.parse(raw);
-        if (!validateSkillShape(s)) skills.push(s);
-        else paLog(`skills: skipped invalid file ${f}: ${validateSkillShape(s)}`);
+        const r = readSkillFile(f);
+        if (r.valid) skills.push(r.skill);
+        else paLog(`skills: skipped invalid file ${f}: ${r.error}`);
       } catch (err) {
         paLog(`skills: could not read ${f}: ${err && err.message ? err.message : String(err)}`);
       }
@@ -200,8 +244,7 @@ function listSkillsFromDisk() {
   } catch (err) {
     paLog(`skills: could not list skills: ${err && err.message ? err.message : String(err)}`);
   }
-  skills.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-  return skills;
+  return sortSkills(skills);
 }
 
 function saveSkillToDisk(skill) {
@@ -212,12 +255,16 @@ function saveSkillToDisk(skill) {
     const clean = { ...skill, schema: 1, updatedAt: new Date().toISOString() };
     const file = path.join(SKILLS_DIR, clean.id + '.json');
     const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), 'utf8');
+    const json = JSON.stringify(clean, null, 2);
+    fs.writeFileSync(tmp, json, 'utf8');
     try {
       fs.renameSync(tmp, file);
     } catch (_err) {
       fs.copyFileSync(tmp, file);
       fs.rmSync(tmp, { force: true });
+    }
+    if (skillsWatcherStarted) {
+      skillWatchMap.set(clean.id + '.json', { sig: sha256Text(json), valid: true, skill: clean });
     }
     paLog(`skills: saved "${clean.name}" id=${clean.id} steps=${clean.steps.length} source=${clean.source || 'unknown'}`);
     return { ok: true, skill: clean };
@@ -225,6 +272,143 @@ function saveSkillToDisk(skill) {
     const msg = e && e.message ? e.message : String(e);
     paLog(`skills: save failed: ${msg}`);
     return { ok: false, error: `Could not save the skill: ${msg}` };
+  }
+}
+
+/* ---------------- Live skills folder watcher (direct Freebuff writes) ---------------- */
+
+function initSkillsWatchMap() {
+  skillWatchMap = new Map();
+  let files = [];
+  try {
+    fs.mkdirSync(SKILLS_DIR, { recursive: true });
+    files = fs.readdirSync(SKILLS_DIR).filter((f) => /\.json$/i.test(f)).slice(0, 250);
+  } catch (err) {
+    paLog(`skills: could not list skills: ${err && err.message ? err.message : String(err)}`);
+    return;
+  }
+  for (const f of files) {
+    try {
+      const r = readSkillFile(f);
+      skillWatchMap.set(f, r.valid ? { sig: r.sig, valid: true, skill: r.skill } : { sig: r.sig || 'invalid', valid: false });
+    } catch (err) {
+      paLog(`skills: could not read ${f}: ${err && err.message ? err.message : String(err)}`);
+    }
+  }
+}
+
+function scanSkillsForChanges() {
+  if (!skillsWatcherStarted || isQuitting) return;
+  let files = [];
+  try {
+    fs.mkdirSync(SKILLS_DIR, { recursive: true });
+    files = fs.readdirSync(SKILLS_DIR).filter((f) => /\.json$/i.test(f)).slice(0, 250);
+  } catch (err) {
+    paLog(`skills: could not list skills: ${err && err.message ? err.message : String(err)}`);
+    return;
+  }
+  const next = new Map();
+  const added = [];
+  const updated = [];
+  const removed = [];
+  for (const f of files) {
+    const prev = skillWatchMap.get(f);
+    let r;
+    try {
+      r = readSkillFile(f);
+    } catch (err) {
+      paLog(`skills: could not read ${f}: ${err && err.message ? err.message : String(err)}`);
+      // Keep the last known entry through a transient read/lock error; retry next scan.
+      if (prev) next.set(f, prev);
+      continue;
+    }
+    if (r.valid) {
+      next.set(f, { sig: r.sig, valid: true, skill: r.skill });
+      if (prev && prev.sig === r.sig) continue;
+      if (prev && prev.valid && prev.skill && prev.skill.id === r.skill.id) {
+        updated.push(r.skill);
+      } else {
+        if (prev && prev.valid && prev.skill && prev.skill.id !== r.skill.id) removed.push(prev.skill.id);
+        added.push(r.skill);
+      }
+    } else {
+      if (r.sig) next.set(f, { sig: r.sig, valid: false });
+      else next.set(f, { sig: prev ? prev.sig : 'unreadable', valid: false });
+      if (prev && prev.valid) {
+        if (prev.skill) removed.push(prev.skill.id);
+        paLog(`skills: skipped invalid file ${f}: ${r.error}`);
+      } else if (!prev || prev.sig !== r.sig) {
+        paLog(`skills: skipped invalid file ${f}: ${r.error}`);
+      }
+    }
+  }
+  for (const [f, prev] of skillWatchMap) {
+    if (next.has(f)) continue;
+    paLog(`skills: file removed ${f}`);
+    if (prev && prev.valid && prev.skill) removed.push(prev.skill.id);
+    else if (!files.includes(f)) removed.push(f.replace(/\.json$/i, ''));
+  }
+  skillWatchMap = next;
+  if (!added.length && !updated.length && !removed.length) return;
+  const uniqueRemoved = Array.from(new Set(removed.filter(Boolean)));
+  const skills = sortSkills(Array.from(next.values()).filter((e) => e.valid && e.skill).map((e) => e.skill));
+  paLog(
+    `skills: changed added=${added.map((s) => s.id).join(',') || 'none'} updated=${updated.map((s) => s.id).join(',') || 'none'} removed=${uniqueRemoved.join(',') || 'none'}`,
+  );
+  sendMain('skills:changed', { skills, added, updated, removed: uniqueRemoved, dir: SKILLS_DIR });
+}
+
+function scheduleSkillsScan() {
+  if (skillsScanTimer) return;
+  skillsScanTimer = setTimeout(() => {
+    skillsScanTimer = null;
+    scanSkillsForChanges();
+  }, 140);
+}
+
+function startSkillsWatcher() {
+  if (skillsWatcherStarted) return;
+  skillsWatcherStarted = true;
+  initSkillsWatchMap();
+  paLog(`skills: watcher started dir=${SKILLS_DIR} files=${skillWatchMap.size}`);
+  try {
+    skillsWatcher = fs.watch(SKILLS_DIR, (_evt, filename) => {
+      const f = filename ? String(filename) : '';
+      if (!f || /\.json$/i.test(f)) scheduleSkillsScan();
+    });
+    skillsWatcher.on('error', (err) => {
+      paLog(`skills: watcher error: ${err && err.message ? err.message : String(err)}`);
+      try {
+        if (skillsWatcher) skillsWatcher.close();
+      } catch (_err) {
+        /* ignore */
+      }
+      skillsWatcher = null;
+    });
+  } catch (err) {
+    paLog(`skills: watcher unavailable, using polling: ${err && err.message ? err.message : String(err)}`);
+    skillsWatcher = null;
+  }
+  if (!skillsPollTimer) skillsPollTimer = setInterval(scanSkillsForChanges, 1000);
+}
+
+function stopSkillsWatcher() {
+  skillsWatcherStarted = false;
+  if (skillsWatcher) {
+    try {
+      skillsWatcher.close();
+    } catch (_err) {
+      /* ignore */
+    }
+    skillsWatcher = null;
+  }
+  if (skillsPollTimer) {
+    clearInterval(skillsPollTimer);
+    skillsPollTimer = null;
+  }
+  if (skillsScanTimer) {
+    clearTimeout(skillsScanTimer);
+    skillsScanTimer = null;
   }
 }
 
@@ -434,7 +618,7 @@ ipcMain.handle('freebuff:probe', () => {
 function copyScripts() {
   try {
     fs.mkdirSync(SCRIPTS_DIR, { recursive: true });
-    for (const name of ['input.ps1', 'speech.ps1', 'screen.ps1']) {
+    for (const name of ['input.ps1', 'speech.ps1', 'screen.ps1', 'say.ps1']) {
       fs.copyFileSync(path.join(__dirname, 'scripts', name), path.join(SCRIPTS_DIR, name));
     }
   } catch (err) {
@@ -605,6 +789,76 @@ function stopSpeech() {
     }
   }
   return { ok: true };
+}
+
+/* ---------------- Speech output (audible confirmations) ---------------- */
+
+function stopSay() {
+  if (!sayProc) return;
+  const proc = sayProc;
+  sayProc = null;
+  try {
+    proc.kill();
+  } catch (_err) {
+    /* already gone */
+  }
+}
+
+function speakText(raw) {
+  const text = String(raw == null ? '' : raw)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 500);
+  if (!text) return { ok: false, error: 'There is no text to speak.' };
+  if (process.env.PA_TEST_SAY === '1') {
+    paLog(`say [test]: ${text}`);
+    return { ok: true, simulated: true, text };
+  }
+  const script = path.join(SCRIPTS_DIR, 'say.ps1');
+  if (!fs.existsSync(script)) {
+    paLog('say failed: say.ps1 is missing');
+    return { ok: false, error: 'The speech output helper is missing.' };
+  }
+  stopSay();
+  let proc;
+  try {
+    proc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, Buffer.from(text, 'utf8').toString('base64')],
+      { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+  } catch (err) {
+    const msg = err && err.message ? err.message : 'The speech output helper could not start.';
+    paLog(`say failed: ${msg}`);
+    return { ok: false, error: msg };
+  }
+  sayProc = proc;
+  paLog(`say start: ${text}`);
+  let errText = '';
+  if (proc.stdout) proc.stdout.on('data', () => {});
+  if (proc.stderr) {
+    proc.stderr.on('data', (chunk) => {
+      if (errText.length < 400) errText += chunk.toString('utf8');
+    });
+  }
+  proc.on('error', (err) => {
+    if (sayProc !== proc) return;
+    sayProc = null;
+    const msg = err && err.message ? err.message : 'The speech output helper failed.';
+    paLog(`say failed: ${msg}`);
+  });
+  proc.on('exit', (code) => {
+    if (sayProc !== proc) return;
+    sayProc = null;
+    if (code === 0) {
+      paLog('say done');
+    } else {
+      const brief = errText.trim().replace(/\s+/g, ' ').slice(0, 180);
+      paLog(`say failed code=${code}${brief ? `: ${brief}` : ''}`);
+    }
+  });
+  return { ok: true, text };
 }
 
 /* ---------------- Fast screen reader (Windows OCR) ---------------- */
@@ -1177,6 +1431,7 @@ ipcMain.on('overlay:teachaction', (_event, payload) => {
 ipcMain.handle('speech:start', () => startSpeech());
 ipcMain.handle('speech:stop', () => stopSpeech());
 ipcMain.handle('speech:status', () => ({ state: speechState, error: speechError }));
+ipcMain.handle('speech:say', (_event, text) => speakText(text));
 
 ipcMain.handle('reader:status', () => readerStatus());
 ipcMain.handle('reader:load', () => {
@@ -1227,6 +1482,7 @@ ipcMain.handle('app:info', () => ({
   packaged: app.isPackaged,
   tray: !!tray,
   trayTooltip: tray ? 'Parachute — voice control' : null,
+  skillsWatcher: skillsWatcherStarted,
   skillsDir: SKILLS_DIR,
   userData: app.getPath('userData'),
   logPath: LOG_PATH,
@@ -1322,6 +1578,8 @@ function createWindow() {
 function shutdownHelpers() {
   stopSpeech();
   stopReader();
+  stopSay();
+  stopSkillsWatcher();
   if (inputProc) {
     try {
       inputProc.kill();
@@ -1356,6 +1614,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     createWindow();
     createTray();
+    startSkillsWatcher();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });

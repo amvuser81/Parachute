@@ -9,7 +9,7 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.7',
+  version: process.env.PA_VERSION || '0.0.8',
   selftest: process.env.PA_SELFTEST === '1',
   readertest: process.env.PA_READER_TEST === '1',
   smoke: process.env.PA_SMOKE === '1',
@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('parachute', {
   speechStart: () => ipcRenderer.invoke('speech:start'),
   speechStop: () => ipcRenderer.invoke('speech:stop'),
   speechStatus: () => ipcRenderer.invoke('speech:status'),
+  speak: (text) => ipcRenderer.invoke('speech:say', text),
   onSpeech: (cb) => subscribe('speech:event', cb),
 
   appInfo: () => ipcRenderer.invoke('app:info'),
@@ -51,6 +52,7 @@ contextBridge.exposeInMainWorld('parachute', {
   freebuffOpen: () => ipcRenderer.invoke('freebuff:open'),
   freebuffProbe: () => ipcRenderer.invoke('freebuff:probe'),
   skillsList: () => ipcRenderer.invoke('skills:list'),
+  onSkillsChanged: (cb) => subscribe('skills:changed', cb),
   saveSkill: (skill) => ipcRenderer.invoke('skills:save', skill),
   importSkillDialog: () => ipcRenderer.invoke('skills:import-dialog'),
   openSkillsFolder: () => ipcRenderer.invoke('skills:open-folder'),

@@ -133,6 +133,21 @@ export interface SkillSaveResult {
   error?: string;
 }
 
+export interface SkillsChangedEvent {
+  skills: Skill[];
+  added: Skill[];
+  updated: Skill[];
+  removed: string[];
+  dir?: string;
+}
+
+export interface SpeakResult {
+  ok: boolean;
+  simulated?: boolean;
+  text?: string;
+  error?: string;
+}
+
 export interface ImportSkillDialogResult {
   ok: boolean;
   text?: string;
@@ -148,6 +163,7 @@ export interface AppInfo {
   packaged: boolean;
   tray?: boolean;
   trayTooltip?: string | null;
+  skillsWatcher?: boolean;
   skillsDir?: string;
   userData?: string;
   logPath?: string;
@@ -182,6 +198,7 @@ export interface ParachuteBridge {
   speechStart: () => Promise<{ ok: boolean; error?: string }>;
   speechStop: () => Promise<{ ok: boolean }>;
   speechStatus: () => Promise<SpeechStatus>;
+  speak: (text: string) => Promise<SpeakResult>;
   onSpeech: (cb: (ev: SpeechEvent) => void) => () => void;
   appInfo: () => Promise<AppInfo>;
   log: (msg: string) => void;
@@ -194,6 +211,7 @@ export interface ParachuteBridge {
   freebuffOpen: () => Promise<FreebuffOpenResult>;
   freebuffProbe: () => Promise<FreebuffProbeResult>;
   skillsList: () => Promise<SkillsListResult>;
+  onSkillsChanged: (cb: (ev: SkillsChangedEvent) => void) => () => void;
   saveSkill: (skill: Skill) => Promise<SkillSaveResult>;
   importSkillDialog: () => Promise<ImportSkillDialogResult>;
   openSkillsFolder: () => Promise<{ ok: boolean; error?: string }>;

@@ -248,9 +248,14 @@ export default function TeachApp() {
             <div className="teach-card-head">
               <h2>1. Copy this text into Freebuff</h2>
             </div>
-            <p className="teach-note">
-              The text explains how Parachute skills work, includes your recorded steps and the exact JSON format Parachute accepts. It updates when you record or edit the task.
+            <p className="teach-note" data-pa="teach.direct-note">
+              The text tells Freebuff to read Parachute's skill-writing guide on GitHub and write the skill file directly into your Parachute skills folder. Do not copy JSON out of Freebuff. Parachute watches the folder and speaks a confirmation when the new skill arrives. The text updates when you record or edit the task.
             </p>
+            {skillsDir ? (
+              <div className="teach-path" data-pa="teach.skills-dir">
+                Freebuff writes to: <code>{skillsDir}</code>
+              </div>
+            ) : null}
             <div className="teach-actions">
               <button type="button" className="teach-primary" onClick={copyTemplate} data-pa="teach.copy">
                 Copy text for Freebuff
@@ -309,9 +314,9 @@ export default function TeachApp() {
         </div>
 
         <section className="teach-card">
-          <h2>3. Import a skill from Freebuff (or a shared skill)</h2>
+          <h2>3. Manual import (backup and shared skills)</h2>
           <p className="teach-note">
-            Ask Freebuff to return one JSON code block. Save it as a <code>.json</code> file, then import it here. You can also paste the JSON below or drag the file onto this window. Importing a skill with the same id updates the installed skill.
+            Freebuff normally writes the skill file directly into the skills folder above, and Parachute detects it automatically. Use this section only if Freebuff cannot write the file, or to import a skill shared by someone else. You can pick a <code>.json</code> file, paste the JSON or a Freebuff reply below, or drag the file onto this window. Importing a skill with the same id updates the installed skill.
           </p>
           <div className="teach-actions">
             <button type="button" className="teach-primary" onClick={importFile} data-pa="teach.import-file">
@@ -381,7 +386,7 @@ export default function TeachApp() {
         </section>
 
         <footer className="teach-foot">
-          Approved workflows are saved on this computer in the skills folder. Parachute checks every click, text target and verify step with an internal confidence score before it acts. Low-confidence steps stop the task and offer teach mode instead of guessing.
+          Approved workflows and Freebuff-written skill files are saved on this computer in the skills folder. Parachute detects new skill files automatically and speaks an audible confirmation. Parachute checks every click, text target and verify step with an internal confidence score before it acts. Low-confidence steps stop the task and offer teach mode instead of guessing.
         </footer>
       </main>
     </div>

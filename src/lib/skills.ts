@@ -257,7 +257,7 @@ export function parseSkillJson(text: string): ParseSkillResult {
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, error: 'The skill must be a JSON object.' };
   const o = data as Record<string, unknown>;
-  if (o.schema !== undefined && Number(o.schema) !== SKILL_SCHEMA_VERSION) {
+  if (o.schema !== undefined && o.schema !== SKILL_SCHEMA_VERSION) {
     return { ok: false, error: `Unsupported skill schema "${String(o.schema)}". This version of Parachute reads schema 1.` };
   }
   const name = str(o.name).slice(0, 80);
