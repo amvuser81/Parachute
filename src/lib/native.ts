@@ -156,6 +156,11 @@ export interface ImportSkillDialogResult {
   error?: string;
 }
 
+export interface ClipboardWriteResult {
+  ok: boolean;
+  error?: string;
+}
+
 export interface AppInfo {
   version: string;
   platform: string;
@@ -201,6 +206,7 @@ export interface ParachuteBridge {
   speak: (text: string) => Promise<SpeakResult>;
   onSpeech: (cb: (ev: SpeechEvent) => void) => () => void;
   appInfo: () => Promise<AppInfo>;
+  clipboardWrite: (text: string) => Promise<ClipboardWriteResult>;
   log: (msg: string) => void;
   readerStatus: () => Promise<ReaderStatus>;
   readerLoad: () => Promise<ReaderStatus>;
@@ -216,7 +222,7 @@ export interface ParachuteBridge {
   importSkillDialog: () => Promise<ImportSkillDialogResult>;
   openSkillsFolder: () => Promise<{ ok: boolean; error?: string }>;
 
-  teachShow: () => Promise<{ ok: boolean; error?: string }>;
+  teachShow: (options?: { focus?: boolean }) => Promise<{ ok: boolean; error?: string }>;
   teachHide: () => Promise<{ ok: boolean }>;
   teachClose: () => Promise<{ ok: boolean }>;
   teachSetState: (state: TeachUiState) => void;

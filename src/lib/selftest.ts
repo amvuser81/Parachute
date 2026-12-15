@@ -30,6 +30,7 @@ import {
   isUndoPhrase,
   isWaitContinuePhrase,
   makeDraft,
+  MISSION_PREFIX,
   parseTeachRequest,
   planToSkillSteps,
   RECORD_HINT,
@@ -401,7 +402,19 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
     draft.steps.push({ op: 'clickText', text: 'Save' }, { op: 'verifyText', text: 'Saved' });
     const dir = 'C:\\Users\\demo\\AppData\\Roaming\\Parachute\\skills';
     const prompt = buildFreebuffPrompt(draft, [skill], dir);
-    check('template starts with the copy instruction', prompt.startsWith(COPY_INSTRUCTION));
+    check(
+      'template starts with /mission and a space after the n',
+      prompt.startsWith('/mission ') && prompt[8] === ' ' && prompt.slice(0, 9) === MISSION_PREFIX,
+    );
+    check(
+      'mission line points to the GitHub guide and exact target path',
+      prompt.split('\n')[0].includes(FREEBUFF_SKILLS_GUIDE_URL) && prompt.split('\n')[0].includes(skillFilePath(dir, draft.id)),
+    );
+    check('template has exactly one /mission command', (prompt.match(/\/mission\b/g) || []).length === 1);
+    check(
+      'copy heading stays exact for the popup and teach window',
+      COPY_INSTRUCTION === 'Copy this text into a new chat on Freebuff, answer all its questions as thoroughly as possible.',
+    );
     check('template includes recorded steps', prompt.includes('Click text "Save"') && prompt.includes('Verify text "Saved"'));
     check('template includes schema and allowed steps', prompt.includes('"schema": 1') && prompt.includes('"op":"verifyText"') && prompt.includes('"op":"clickText"'));
     check('template lists existing skills', prompt.includes('existing-skill'));

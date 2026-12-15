@@ -9,7 +9,7 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.8',
+  version: process.env.PA_VERSION || '0.0.9',
   selftest: process.env.PA_SELFTEST === '1',
   readertest: process.env.PA_READER_TEST === '1',
   smoke: process.env.PA_SMOKE === '1',
@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('parachute', {
   onSpeech: (cb) => subscribe('speech:event', cb),
 
   appInfo: () => ipcRenderer.invoke('app:info'),
+  clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),
 
   // Fast screen reader (Windows OCR, runs locally)
   readerStatus: () => ipcRenderer.invoke('reader:status'),
@@ -57,7 +58,7 @@ contextBridge.exposeInMainWorld('parachute', {
   importSkillDialog: () => ipcRenderer.invoke('skills:import-dialog'),
   openSkillsFolder: () => ipcRenderer.invoke('skills:open-folder'),
 
-  teachShow: () => ipcRenderer.invoke('teach:show'),
+  teachShow: (options) => ipcRenderer.invoke('teach:show', options),
   teachHide: () => ipcRenderer.invoke('teach:hide'),
   teachClose: () => ipcRenderer.invoke('teach:close'),
   teachSetState: (state) => ipcRenderer.send('teach:set-state', state),

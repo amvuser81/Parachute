@@ -47,6 +47,12 @@ There is also a development console output with the same lines, prefixed with `[
 | `freebuff: detected via running\|installed\|downloaded (...) on check N` | Wait ping found Freebuff. Evidence shows which check passed. |
 | `freebuff: detected via running (...) on check 3` | In test mode the detail says `Simulated Freebuff window`. |
 | `teach: copy stage (auto, evidence=running)` | Wait ping advanced to the copy window by itself. |
+| `teach: mission text loaded to clipboard (<reason>, chars=N)` | Parachute wrote the `/mission` prompt to the clipboard for `copy-stage`, `workflow-approved`, `details-saved`, `open-link-again`, or `manual-copy` (the **Copy text for Freebuff** button). Only the character count is logged, not the prompt text. |
+| `teach: template copied` | The **Copy text for Freebuff** button completed through the main-process clipboard path. |
+| `teach: clipboard load failed (<reason>): ...` | Parachute could not write the clipboard. The teach window shows a message and **Copy text for Freebuff** remains a manual fallback. |
+| `teach: freebuff mission waiting id=<draft id>` | Copy stage opened and Parachute is waiting for Freebuff to write a skill file with this id. |
+| `teach: freebuff mission finished id=<id> name=<name>` | Parachute saw a valid new or updated skill file with the expected mission id. The teach window and popup change to Freebuff finished. |
+| `teach: mission finished via manual import id=<id>` | A manual file, paste, drop, or voice import used the draft mission id. The teach window changes to Manual import finished and stops waiting. |
 | `teach: copy stage (manual, evidence=manual-voice\|manual-button)` | You advanced with **I have Freebuff** or by voice. |
 | `teach: recording started existingSteps=N` | Recording overlay opened. Existing steps are kept when you record again. |
 | `teach: step recorded op=clickText total=1` | One step was added. `op` is one of the allowed skill step types. |
@@ -144,12 +150,29 @@ The popup never takes focus, so Windows does not show a taskbar button for it. T
 
 - Check the log for `skills: watcher started dir=...`. The folder in that line must match the `Skills folder:` line in the copied template.
 - Check the log for `skills: changed added=<id>` and `say start:` / `say done`. If those lines are missing, Parachute did not see a file change.
+- Check `teach: freebuff mission waiting id=<draft id>` and `teach: freebuff mission finished id=<id>`. The finished line needs the skill file `id` to match the draft id shown in the prompt. A valid file with a different id still loads and is announced, but the mission banner stays on waiting.
 - The file must be directly inside the skills folder, end in `.json`, and its name must exactly match `<id>.json` for the `id` inside the file. Temporary files such as `.json.tmp` are ignored.
 - The JSON must be valid schema 1: `schema` must be the number `1` (not `true` or text), with `id`, `name`, `phrases`, and `steps` containing only the allowed ops. Optional `description` must be text up to 300 characters, `createdAt` / `updatedAt` must be ISO 8601 timestamps, and `source` must be `local`, `imported`, or `freebuff`. Look for `skills: skipped invalid file <file>: ...` for the exact reason. Manual import accepts aliases such as `click`; direct files require `clickText`.
 - Existing files present at startup load silently without an announcement. Only files added or changed while Parachute is open are announced.
 - If the log shows `say failed`, check that Windows has a speech voice installed (Settings > Time & language > Speech). The skill is still installed even when audio fails.
 - In tests, `PA_TEST_SAY=1` logs `say [test]: <text>` and plays no audio.
 - If Parachute was closed when Freebuff wrote the file, the skill loads at the next launch. The Teach window shows it in **Installed skills**.
+
+### The clipboard does not hold the mission text
+
+- The teach window shows `Mission text loaded on your clipboard. Paste it into a new chat on Freebuff.` when the load worked. Check the log for `teach: mission text loaded to clipboard (copy-stage, chars=...)`.
+- If the log shows `teach: clipboard load failed (manual-copy): ...`, another app may be holding the clipboard open. Wait a second and select **Copy text for Freebuff** again, or select the text in the template box and press Ctrl+C.
+- Parachute replaces the clipboard again after **Approve this workflow**, after **Save details**, and when you select **Open Freebuff again**. If another app copied something after that, select **Copy text for Freebuff** to load the latest mission text again.
+- The pasted prompt must start with `/mission `, one word, lowercase, with one space after the `n`. Do not add a newline before `/mission`.
+
+### The teach mission stays on waiting after pasting in Freebuff
+
+- Check the popup and teach window banners. `Waiting for Freebuff to finish and write the skill file…` is normal while Freebuff works.
+- Make sure Freebuff received the whole pasted prompt. The first line starts with `/mission follow these instructions at https://raw.githubusercontent.com/amvuser81/Parachute/main/docs/FREEBUFF_SKILLS.md ...`.
+- Check the log for `skills: changed added=<id>` or `updated=<id>`. The skill `id` must equal the draft id from `teach: freebuff mission waiting id=<draft id>`.
+- Check for `skills: skipped invalid file <file>: ...` or `skills: could not read ...`. Freebuff must fix the JSON and write the file again; Parachute keeps waiting for a valid file.
+- If Freebuff cannot write the file, import the skill by paste, file, drag and drop, or voice with the same draft id. The log records `teach: mission finished via manual import id=<id>` and the teach banner changes to `Manual import finished.`.
+- Freebuff may still be working. Wait, or say `stop` / select **Stop** to cancel teach mode.
 
 ### Skill import fails
 
@@ -193,6 +216,7 @@ Importing a skill with the same `id` replaces it in place. `skills: saved ... so
 | `PA_TEST_FREEBUFF=found` | Wait ping immediately reports running. |
 | `PA_TEST_FREEBUFF=delay2` | Wait ping reports missing on checks 1 and 2, then running on check 3. Test auto-advance. |
 | `PA_TEST_SAY=1` | Simulates speech output. No audio plays; the log shows `say [test]: <text>`. |
+| `PA_TEST_CLIPBOARD=fail` | Clipboard writes return `{ ok: false, error: 'Simulated clipboard failure' }`. Tests the manual copy fallback. |
 | `PA_READER_TEST=1` | Adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. Real microphone audio is not used. |
 | `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. |
 
@@ -209,8 +233,9 @@ Look for `SELFTEST_PASS` and the check count. A failure prints `[selftest] FAIL 
 With `PA_READER_TEST=1` and `--remote-debugging-port=9224`:
 
 - `window.parachute.appInfo()` returns version, whether packaged, `tray`, `skillsWatcher`, `skillsDir`, `userData`, `logPath`, `lastExternalUrl`, and `trayTooltip`.
-- `__paTest.state()` returns the popup state: `busy`, `reply`, `heard`, `teachStage`, `pendingTeach`, `actions`, `lastSpoken`, and `teach` (`skillsDir`, `stage`, `draft`, `steps`, `template`, `skills`, `wait`, `waitCaption`, `recordingStatus`, `lastOpenedUrl`, `overlayActive`, `overlayState`).
-- To test direct skill writes, write a valid schema 1 skill JSON file into `skillsDir` from another process and watch `__paTest.state()` for the new skill, `lastSpoken`, and the log lines `skills: changed` and `say [test]` (with `PA_TEST_SAY=1`).
+- `window.parachute.clipboardWrite(text)` writes text to the Windows clipboard through the main process and returns `{ ok, error? }`.
+- `__paTest.state()` returns the popup state: `busy`, `reply`, `heard`, `teachStage`, `pendingTeach`, `actions`, `lastSpoken`, and `teach` (`skillsDir`, `stage`, `draft`, `steps`, `template`, `skills`, `wait`, `waitCaption`, `recordingStatus`, `mission`, `clipboardMsg`, `lastOpenedUrl`, `overlayActive`, `overlayState`).
+- To test direct skill writes and the mission wait, start teach mode, confirm the clipboard holds the `/mission` template, then write a valid schema 1 skill JSON file with the draft `id` into `skillsDir` from another process. Watch `__paTest.state()` for `teach.mission.status === 'finished'`, the reply starting with `Freebuff finished.`, `lastSpoken`, and the log lines `teach: freebuff mission finished`, `skills: changed`, and `say [test]` (with `PA_TEST_SAY=1`).
 - Teach and overlay windows have their own DevTools targets (`teach.html`, `overlay.html`) when open.
 
 ### Checking a release build

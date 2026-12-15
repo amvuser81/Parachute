@@ -1,6 +1,6 @@
 # Freebuff instructions: install a Parachute skill directly
 
-This file is written for Freebuff and other coding agents. When a Parachute user copies the teach prompt into a chat, follow these instructions and write the finished skill JSON file directly into the user's Parachute skills folder. The user should not need to copy JSON out of Freebuff when you can write the file.
+This file is written for Freebuff and other coding agents. A Parachute teach prompt starts with `/mission ` (one word, lowercase, with a space after the `n`). Parachute puts that prompt on the user's clipboard automatically. The user pastes it into a Freebuff chat once. Treat it as an autonomous mission: follow these instructions, write the finished skill JSON file directly into the user's Parachute skills folder, verify it, and finish without asking the user to copy text or JSON out of Freebuff.
 
 ## 1. Find the correct folder
 
@@ -27,7 +27,7 @@ The usual result is `C:\Users\<name>\AppData\Roaming\Parachute\skills`. Windows 
 - Do **not** write into the Freebuff folder, the project repository, Downloads, Documents, Desktop, or the Windows temp folder.
 - Write only `<skill-id>.json` (and its temporary file) inside the skills folder. Do not edit Parachute settings, logs, scripts, program files, or other skills.
 
-Parachute watches this skills folder while it is open. It detects a valid new file within about two seconds, loads it, updates the Teach window, and speaks an audible confirmation such as “New skill added: Save Invoice. Say save invoice to run it.” If the file updates an existing skill id, it speaks “Skill updated: …”.
+Parachute watches this skills folder while it is open and waits for the mission to finish. It detects a valid new file within about two seconds, loads it, updates the Teach window to say Freebuff finished, and speaks an audible confirmation such as “New skill added: Save Invoice. Say save invoice to run it.” If the file updates an existing skill id, it speaks “Skill updated: …”. Use the exact `Skill id` from the prompt so Parachute marks the mission as finished.
 
 ## 2. File name and skill id rules
 
@@ -40,7 +40,7 @@ Parachute watches this skills folder while it is open. It detects a valid new fi
 ## 3. How to do the task
 
 1. Read the whole teach prompt: task name, phrase(s) to run it, recorded steps, existing skills, and the target paths.
-2. If the workflow is unclear or missing information, ask the user short clarifying questions before writing. If it is clear enough, continue without waiting.
+2. Work autonomously and finish the mission without asking the user to copy anything. If a required detail is missing and cannot be inferred safely, ask one short clarifying question. Otherwise continue without waiting for confirmation.
 3. Design the shortest reliable sequence of allowed step objects. Use `clickText` when a control has a visible text label. Use `clickPoint` only when there is no label.
 4. Add `wait` steps of about 500 to 1500 ms after opening an app, switching windows, or clicking something that opens a window or page.
 5. Add `verifyText` steps where the task has a visible result, so Parachute can check that the task worked.
@@ -63,7 +63,7 @@ Move-Item -LiteralPath $tmp -Destination $file -Force
 Replace the example JSON with the real skill JSON. Keep the temporary file name out of the final path (Parachute ignores files that do not end in `.json`). Use UTF-8 without a byte order mark when possible; Parachute also accepts UTF-8 with a byte order mark.
 
 8. Read the file back and check that it is valid JSON. Then tell the user briefly that the skill was written, where it was written, and the voice phrase to run it. Do **not** paste the whole JSON back into chat when the file write succeeded.
-9. If you cannot write the file (permission error, read-only folder, no file access), say why and show one complete JSON code block in chat. Tell the user they can install it with **Import skill file…** or **Install pasted skill** in the Parachute Teach window. Do not claim the skill was installed if the file was not written.
+9. If you cannot write the file (permission error, read-only folder, no file access), say why and show one complete JSON code block in chat. Tell the user they can install it with **Import skill file…** or **Install pasted skill** in the Parachute Teach window, using the same `Skill id`. Do not claim the skill was installed if the file was not written.
 
 ## 4. Skill JSON format (schema 1)
 
@@ -132,9 +132,10 @@ To add a step or change a phrase, keep `"id": "save-invoice"` and write the comp
 
 ## 5. After writing the file
 
-- Parachute checks the skills folder for new or changed `.json` files. A valid new skill is added without restarting Parachute and Parachute says: **“New skill added: &lt;name&gt;. Say &lt;first phrase&gt; to run it.”**
+- Parachute checks the skills folder for new or changed `.json` files and waits for the mission to finish. A valid new skill with the expected `id` is added without restarting Parachute; the teach window and popup say **Freebuff finished**, and Parachute says: **“New skill added: &lt;name&gt;. Say &lt;first phrase&gt; to run it.”**
 - A valid changed file with the same id is reloaded and Parachute says: **“Skill updated: &lt;name&gt;. Say &lt;first phrase&gt; to run it.”**
-- An invalid file is skipped, logged, and not announced. Check the schema, op names, limits and JSON syntax, then rewrite the file.
+- If you write a valid skill with a different id, Parachute still loads it and announces it, but the teach mission banner stays on waiting. Keep the `Skill id` from the prompt.
+- An invalid file is skipped, logged, and not announced. Parachute keeps waiting. Check the schema, op names, limits and JSON syntax, then rewrite the file.
 - Removed files disappear from the installed skills list.
 
 ## 6. Safety and limits

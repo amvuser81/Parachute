@@ -26,6 +26,9 @@ import { runSelfTest } from './lib/selftest';
 import { parseSkillJson, type Skill, type SkillStep } from './lib/skills';
 import {
   buildFreebuffPrompt,
+  CLIPBOARD_FAILED_MSG,
+  CLIPBOARD_LOADED_MSG,
+  CLIPBOARD_LOADING_MSG,
   COPY_INSTRUCTION,
   draftToSkill,
   emptyDraft,
@@ -49,6 +52,7 @@ import {
   type OverlayTeachAction,
   type SkillDraft,
   type TeachAction,
+  type TeachMissionState,
   type TeachOverlayState,
   type TeachStage,
   type TeachUiState,
@@ -90,6 +94,8 @@ interface Snapshot {
     wait: WaitInfo | null;
     waitCaption: string;
     recordingStatus: string;
+    mission: TeachMissionState | null;
+    clipboardMsg: string;
     lastOpenedUrl: string | null;
     overlayActive: boolean;
     overlayState: TeachOverlayState | null;
@@ -167,6 +173,11 @@ export default function App() {
   const waitCaptionRef = useRef('');
   const [recordingStatus, setRecordingStatusState] = useState('');
   const recordingStatusRef = useRef('');
+  const [mission, setMissionState] = useState<TeachMissionState | null>(null);
+  const missionRef = useRef<TeachMissionState | null>(null);
+  const [clipboardMsg, setClipboardMsgState] = useState('');
+  const clipboardMsgRef = useRef('');
+  const clipboardTokenRef = useRef(0);
   const lastOpenedUrlRef = useRef<string | null>(null);
   const skillsDirRef = useRef('');
   const lastSpokenRef = useRef<string | null>(null);
@@ -229,6 +240,16 @@ export default function App() {
     setRecordingStatusState(v);
   }
 
+  function setMission(m: TeachMissionState | null) {
+    missionRef.current = m;
+    setMissionState(m);
+  }
+
+  function setClipboardMsg(v: string) {
+    clipboardMsgRef.current = v;
+    setClipboardMsgState(v);
+  }
+
   function buildTeachUi(): TeachUiState {
     const d = draftRef.current || emptyDraft();
     return {
@@ -241,11 +262,55 @@ export default function App() {
       recordingPrompt: RECORD_PROMPT,
       recordingStatus: recordingStatusRef.current,
       overlaySteps: d.steps.map(stepLabelForSkill),
+      mission: missionRef.current,
+      clipboardMsg: clipboardMsgRef.current,
     };
   }
 
   function pushTeachUi() {
     bridge?.teachSetState(buildTeachUi());
+  }
+
+  async function loadMissionClipboard(reason: string): Promise<boolean> {
+    const b = bridge;
+    if (!b) return false;
+    const token = ++clipboardTokenRef.current;
+    const stale = () => token !== clipboardTokenRef.current || teachStageRef.current === 'idle';
+    if (!stale() && clipboardMsgRef.current !== CLIPBOARD_LOADING_MSG) {
+      setClipboardMsg(CLIPBOARD_LOADING_MSG);
+      pushTeachUi();
+    }
+    const fail = (errText: string): false => {
+      if (!stale()) {
+        setClipboardMsg(CLIPBOARD_FAILED_MSG);
+        pushTeachUi();
+        b.log(`teach: clipboard load failed (${reason}): ${clip(errText, 120)}`);
+      }
+      return false;
+    };
+    try {
+      if (!skillsDirRef.current) {
+        const lr = await b.skillsList();
+        if (stale()) return false;
+        if (lr.ok) {
+          if (lr.dir) skillsDirRef.current = lr.dir;
+          setSkills(lr.skills);
+        }
+      }
+      if (stale()) return false;
+      const template = buildFreebuffPrompt(draftRef.current, skillsRef.current, skillsDirRef.current);
+      const res = await b.clipboardWrite(template);
+      if (stale()) return false;
+      if (res && res.ok) {
+        setClipboardMsg(CLIPBOARD_LOADED_MSG);
+        b.log(`teach: mission text loaded to clipboard (${reason}, chars=${template.length})`);
+        pushTeachUi();
+        return true;
+      }
+      return fail((res && res.error) || 'clipboard write failed');
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function setOverlayTeach(state: TeachOverlayState, active: boolean) {
@@ -291,6 +356,22 @@ export default function App() {
     const updated = Array.isArray(ev.updated) ? ev.updated : [];
     const removed = Array.isArray(ev.removed) ? ev.removed : [];
     setSkills(Array.isArray(ev.skills) ? ev.skills : []);
+    let missionFinished = false;
+    if (missionRef.current && missionRef.current.status === 'waiting') {
+      const expectedId = draftRef.current.id;
+      const match = [...added, ...updated].find((s) => s && s.id === expectedId);
+      if (match) {
+        missionFinished = true;
+        setMission({
+          status: 'finished',
+          skillId: match.id,
+          skillName: match.name,
+          phrase: match.phrases && match.phrases[0] ? match.phrases[0] : match.name,
+          via: 'freebuff',
+        });
+        b.log(`teach: freebuff mission finished id=${match.id} name=${clip(match.name, 60)}`);
+      }
+    }
     pushTeachUi();
     b.log(
       `skills: live change added=${added.map((s) => s.id).join(',') || 'none'} updated=${updated.map((s) => s.id).join(',') || 'none'} removed=${removed.join(',') || 'none'}`,
@@ -305,7 +386,13 @@ export default function App() {
       },
       (err: unknown) => b.log(`speak error: ${err instanceof Error ? err.message : String(err)}`),
     );
-    if (!busyRef.current && teachStageRef.current === 'idle' && !pendingTeachRef.current) respond(msg);
+    if (!busyRef.current && !pendingTeachRef.current) {
+      if (missionFinished && (teachStageRef.current === 'copy' || teachStageRef.current === 'review')) {
+        respond(`Freebuff finished. ${msg}`);
+      } else if (teachStageRef.current === 'idle') {
+        respond(msg);
+      }
+    }
   }
   skillsChangedRef.current = announceSkillChange;
 
@@ -386,6 +473,9 @@ export default function App() {
     cancelRun(false);
     recordingStatusRef.current = '';
     setRecordingStatusState('');
+    clipboardTokenRef.current++;
+    setMission(null);
+    setClipboardMsg('');
     teachClickBusyRef.current = false;
     if (bridge) {
       setOverlayTeach(makeOverlayState(draftRef.current, false, ''), false);
@@ -794,9 +884,14 @@ export default function App() {
     setTeachStage('copy');
     setCaption('');
     respond(COPY_INSTRUCTION);
+    setMission({ status: 'waiting', skillId: draftRef.current.id });
+    setClipboardMsg(CLIPBOARD_LOADING_MSG);
     pushTeachUi();
-    bridge?.teachShow();
+    // Do not take focus from the Freebuff browser; the user can paste at once.
+    void bridge?.teachShow({ focus: false });
     bridge?.log(`teach: copy stage (${how}, evidence=${evidence || 'none'})`);
+    bridge?.log(`teach: freebuff mission waiting id=${draftRef.current.id}`);
+    void loadMissionClipboard('copy-stage');
   }
 
   function continueFromWait(how: 'voice' | 'button') {
@@ -900,6 +995,8 @@ export default function App() {
     setWaitCaption('Opening Freebuff in your browser…');
     waitRef.current = { elapsedMs: 0, checks: 0, evidence: null, downloading: false, error: null, nextCheckMs: 0 };
     setWaitInfo(waitRef.current);
+    setMission(null);
+    setClipboardMsg('');
     setTeachStage('waiting');
     setReply('');
     respond('Opening Freebuff in your browser. Download it and sign up, then I will show the next step. Say "stop" to cancel.');
@@ -918,6 +1015,7 @@ export default function App() {
 
   function reopenFreebuff() {
     const stage = teachStageRef.current;
+    if (stage === 'copy' || stage === 'review') void loadMissionClipboard('open-link-again');
     if (stage === 'waiting') {
       void openFreebuffLink('again');
       return;
@@ -1073,11 +1171,22 @@ export default function App() {
     setRecordingStatusState('');
     setCaption('');
     setTeachStage('review');
-    const msg = `Workflow approved and saved as skill "${saved.name}". Copy the updated text into Freebuff so Freebuff can write the skill file directly, or import a skill file.`;
-    respond(msg);
+    setMission({ status: 'waiting', skillId: saved.id });
+    setClipboardMsg(CLIPBOARD_LOADING_MSG);
+    respond(`Workflow approved and saved as skill "${saved.name}". Loading the updated mission text to your clipboard…`);
     pushTeachUi();
+    b.log(`teach: freebuff mission waiting id=${saved.id}`);
     await b.teachShow();
     b.log(`teach: workflow approved id=${saved.id} steps=${saved.steps.length}`);
+    const loaded = await loadMissionClipboard('workflow-approved');
+    const stageNow = teachStageRef.current as TeachStage;
+    if (stageNow === 'review') {
+      respond(
+        loaded
+          ? `Workflow approved and saved as skill "${saved.name}". The updated mission text is on your clipboard. Paste it into Freebuff so Freebuff can write the updated skill file.`
+          : `Workflow approved and saved as skill "${saved.name}". ${CLIPBOARD_FAILED_MSG}`,
+      );
+    }
   }
 
   function handleRecordingSpeech(text: string) {
@@ -1129,6 +1238,9 @@ export default function App() {
             const list = skillsRef.current.map((s) => (s.id === res.skill!.id ? res.skill! : s));
             if (!list.some((s) => s.id === res.skill!.id)) list.unshift(res.skill);
             setSkills(list);
+            if (teachStageRef.current === 'copy' || teachStageRef.current === 'review') {
+              void loadMissionClipboard('details-saved');
+            }
             pushTeachUi();
             respond(`Saved skill details for "${res.skill.name}". Say "${res.skill.phrases[0]}" to run it.`);
           } else {
@@ -1143,9 +1255,24 @@ export default function App() {
     }
   }
 
+  function finishMissionFromManualImport(skill: Skill) {
+    const m = missionRef.current;
+    if (!skill || !m || m.status !== 'waiting' || skill.id !== draftRef.current.id) return;
+    setMission({
+      status: 'finished',
+      skillId: skill.id,
+      skillName: skill.name,
+      phrase: skill.phrases && skill.phrases[0] ? skill.phrases[0] : skill.name,
+      via: 'manual',
+    });
+    bridge?.log(`teach: mission finished via manual import id=${skill.id}`);
+    pushTeachUi();
+  }
+
   function installSkillFromEvent(skill: Skill) {
     const b = bridge;
     if (!b) return;
+    finishMissionFromManualImport(skill);
     void refreshSkills().then((list) => {
       let finalList = list;
       if (!finalList.some((s) => s.id === skill.id)) finalList = [skill, ...finalList];
@@ -1180,6 +1307,7 @@ export default function App() {
         respond(`Could not save the skill: ${saved.error || 'unknown error'}`);
         return;
       }
+      finishMissionFromManualImport(saved.skill);
       await refreshSkills();
       pushTeachUi();
       respond(`Installed skill "${saved.skill.name}". Say "${saved.skill.phrases[0]}" to run it.`);
@@ -1196,9 +1324,13 @@ export default function App() {
       case 'open-link':
         reopenFreebuff();
         break;
-      case 'copied':
-        respond(COPY_INSTRUCTION);
-        bridge?.log('teach: template copied');
+      case 'copy-template':
+        void loadMissionClipboard('manual-copy').then((ok) => {
+          if (ok) {
+            respond(COPY_INSTRUCTION);
+            bridge?.log('teach: template copied');
+          }
+        });
         break;
       case 'save-details': {
         const e = ev as Extract<TeachAction, { type: 'save-details' }>;
@@ -1545,6 +1677,8 @@ export default function App() {
       wait: waitInfo,
       waitCaption,
       recordingStatus,
+      mission: mission ? { ...mission } : null,
+      clipboardMsg,
       lastOpenedUrl: lastOpenedUrlRef.current,
       overlayActive: overlayTeachActiveRef.current,
       overlayState: lastOverlayRef.current,
@@ -1626,8 +1760,13 @@ export default function App() {
       statusText = 'Recording workflow…';
       subText = clip(recordingStatus || 'Click an area on screen, or speak a step.', 88);
     } else {
-      statusText = 'Teach with Freebuff';
-      subText = 'Use the Teach window, or say "record workflow".';
+      statusText = mission?.status === 'finished' ? 'Freebuff finished' : 'Teach with Freebuff';
+      subText =
+        mission?.status === 'finished'
+          ? clip(`Skill "${mission.skillName || mission.skillId}" is ready. Say "${mission.phrase || mission.skillName}" to run it.`, 88)
+          : mission?.status === 'waiting'
+            ? 'Waiting for Freebuff to finish. Paste the mission in Freebuff.'
+            : 'Use the Teach window, or say "record workflow".';
     }
   } else if (busy) {
     phase = 'working';

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, Tray, Menu, nativeImage, dialog, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -112,6 +112,20 @@ function paLog(msg) {
 
 ipcMain.on('app:log', (_event, msg) => {
   if (typeof msg === 'string' && msg.trim()) paLog('[app] ' + msg.trim());
+});
+
+ipcMain.handle('clipboard:write', (_event, text) => {
+  if (process.env.PA_TEST_CLIPBOARD === 'fail') return { ok: false, error: 'Simulated clipboard failure' };
+  if (typeof text !== 'string') return { ok: false, error: 'Clipboard text must be a string.' };
+  if (text.length > 200000) return { ok: false, error: 'Clipboard text is too long.' };
+  try {
+    clipboard.writeText(text);
+    return { ok: true };
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    paLog(`clipboard write failed: ${msg}`);
+    return { ok: false, error: `Could not write to the clipboard: ${msg}` };
+  }
 });
 
 /* ---------------- Skills (stored locally as JSON files) ---------------- */
@@ -1214,12 +1228,16 @@ function ensureTeachWindow() {
   return teachWin;
 }
 
-function showTeachWindow() {
+function showTeachWindow(options) {
+  const focus = !options || options.focus !== false;
   const win = ensureTeachWindow();
   const reveal = () => {
-    if (!win.isDestroyed()) {
+    if (win.isDestroyed()) return;
+    if (focus) {
       win.show();
       win.focus();
+    } else {
+      win.showInactive();
     }
   };
   if (win.webContents.isLoading()) {
@@ -1441,7 +1459,7 @@ ipcMain.handle('reader:load', () => {
 ipcMain.handle('reader:read', (_event, options) => readScreen(options));
 
 /* Teach window IPC */
-ipcMain.handle('teach:show', () => showTeachWindow());
+ipcMain.handle('teach:show', (_event, options) => showTeachWindow(options));
 ipcMain.handle('teach:hide', () => {
   if (teachWin && !teachWin.isDestroyed()) teachWin.hide();
   return { ok: true };

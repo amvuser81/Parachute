@@ -10,6 +10,12 @@ export const FREEBUFF_REF_URL =
 export const COPY_INSTRUCTION =
   'Copy this text into a new chat on Freebuff, answer all its questions as thoroughly as possible.';
 
+export const MISSION_PREFIX = '/mission ';
+export const CLIPBOARD_LOADING_MSG = 'Loading the mission text to your clipboard…';
+export const CLIPBOARD_LOADED_MSG = 'Mission text loaded on your clipboard. Paste it into a new chat on Freebuff.';
+export const CLIPBOARD_FAILED_MSG =
+  'Could not load the clipboard automatically. Select "Copy text for Freebuff", then paste it into Freebuff.';
+
 export const RECORD_PROMPT =
   'Please speak or click on the area that needs to be interacted with, when I have recorded this path I will say "Proceed".';
 
@@ -85,6 +91,14 @@ export interface TeachOverlayState {
   canApprove: boolean;
 }
 
+export interface TeachMissionState {
+  status: 'waiting' | 'finished';
+  skillId?: string;
+  skillName?: string;
+  phrase?: string;
+  via?: 'freebuff' | 'manual';
+}
+
 export interface TeachUiState {
   stage: TeachStage;
   draft: SkillDraft;
@@ -95,12 +109,14 @@ export interface TeachUiState {
   recordingPrompt: string;
   recordingStatus: string;
   overlaySteps: string[];
+  mission: TeachMissionState | null;
+  clipboardMsg: string;
 }
 
 export type TeachAction =
   | { type: 'start-recording' }
   | { type: 'open-link' }
-  | { type: 'copied' }
+  | { type: 'copy-template' }
   | { type: 'save-details'; name: string; phrases: string[] }
   | { type: 'install-skill'; skill: Skill }
   | { type: 'finish' }
@@ -496,10 +512,12 @@ export function buildFreebuffPrompt(draft: SkillDraft, skills: Skill[], skillsDi
   const dir = (skillsDir || '').trim().replace(/[\\/]+$/, '') || DEFAULT_SKILLS_DIR;
   const targetPath = skillFilePath(dir, draft.id);
   const lines: string[] = [];
-  lines.push(COPY_INSTRUCTION);
+  lines.push(
+    `${MISSION_PREFIX}follow these instructions at ${FREEBUFF_SKILLS_GUIDE_URL} to install a reusable, verifiable Parachute voice skill directly into ${dir}. Write the skill file to ${targetPath}, verify it, and finish autonomously.`,
+  );
   lines.push('');
   lines.push('You are helping me add a reusable, verifiable voice skill to Parachute, a Windows voice-control app.');
-  lines.push('Install the skill directly into my Parachute skills folder. Do not ask me to copy JSON out of Freebuff when you can write the file.');
+  lines.push('This is an autonomous mission. Install the skill directly into my Parachute skills folder. Do not ask me to copy anything or any JSON out of Freebuff when you can write the file.');
   lines.push('');
   lines.push('HOW TO INSTALL IT DIRECTLY (most important):');
   lines.push(`1. First read the detailed Freebuff instructions: ${FREEBUFF_SKILLS_GUIDE_URL}`);
@@ -507,7 +525,7 @@ export function buildFreebuffPrompt(draft: SkillDraft, skills: Skill[], skillsDi
   lines.push(`   Skills folder: ${dir}`);
   lines.push('   This is the user\u2019s Parachute skills folder under AppData\\Roaming\\Parachute\\skills. Do not write into the Parachute program install folder, the repo, or any other folder.');
   lines.push('3. The file must be named after the skill id: ' + draft.id + '.json. Write it safely with a temporary file in the same folder, then rename it to the .json file.');
-  lines.push('4. Parachute watches this folder. It detects the file automatically and speaks an audible confirmation ("New skill added: ...") when the new skill is accepted. Do not paste the JSON back to me when the write succeeds.');
+  lines.push('4. Parachute watches this folder and waits for Freebuff to finish. It detects the file automatically and speaks an audible confirmation ("New skill added: ...") when the new skill is accepted. Do not paste the JSON back to me when the write succeeds.');
   lines.push('5. If you cannot write the file, tell me why and show me one JSON block to import by hand.');
   lines.push('');
   lines.push('Task name: ' + name);
@@ -568,7 +586,7 @@ export function buildFreebuffPrompt(draft: SkillDraft, skills: Skill[], skillsDi
   lines.push('- Add wait steps (about 500 to 1500 ms) after launching, switching windows, or clicking something that opens a window.');
   lines.push('- Add verifyText steps where the task has a clear visible result, so the task is verifiable.');
   lines.push('- Make phrases short, natural to say, and different from Parachute built-in commands.');
-  lines.push('- Ask me clarifying questions if the workflow is incomplete. Explain any step you add.');
+  lines.push('- Work autonomously and finish the mission without waiting for confirmation. Ask me a short question only if a required detail is missing and cannot be inferred safely. Explain any step you add.');
   lines.push('- Do not write scripts, code, installers, or commands outside this JSON format. Local paths and arbitrary programs are not allowed in launch steps.');
   lines.push('');
   lines.push('After writing the file, tell me the path and the phrase to run the skill. Parachute will announce the new skill by voice when it detects the file.');

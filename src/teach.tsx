@@ -32,14 +32,12 @@ export default function TeachApp() {
   const [state, setState] = useState<TeachUiState | null>(null);
   const [name, setName] = useState('');
   const [phrasesText, setPhrasesText] = useState('');
-  const [copyMsg, setCopyMsg] = useState('');
   const [detailsMsg, setDetailsMsg] = useState('');
   const [importMsg, setImportMsg] = useState<ImportMsg>(null);
   const [pasteText, setPasteText] = useState('');
   const [skillsDir, setSkillsDir] = useState('');
   const [dragging, setDragging] = useState(false);
   const draftIdRef = useRef('');
-  const copyTimer = useRef<number | null>(null);
   const savingDetailsRef = useRef(false);
 
   useEffect(() => {
@@ -64,7 +62,6 @@ export default function TeachApp() {
     return () => {
       alive = false;
       off();
-      if (copyTimer.current) window.clearTimeout(copyTimer.current);
     };
   }, []);
 
@@ -119,16 +116,8 @@ export default function TeachApp() {
     bridge?.teachAction(action);
   }
 
-  async function copyTemplate() {
-    try {
-      await navigator.clipboard.writeText(template);
-      setCopyMsg('Copied. Paste it into a new chat on Freebuff.');
-      send({ type: 'copied' });
-    } catch {
-      setCopyMsg('Could not copy automatically. Select the text in the box and press Ctrl+C.');
-    }
-    if (copyTimer.current) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopyMsg(''), 6000);
+  function copyTemplate() {
+    send({ type: 'copy-template' });
   }
 
   function saveDetails() {
@@ -246,14 +235,32 @@ export default function TeachApp() {
         <div className="teach-grid">
           <section className="teach-card teach-template-card">
             <div className="teach-card-head">
-              <h2>1. Copy this text into Freebuff</h2>
+              <h2>1. Paste the mission into Freebuff</h2>
             </div>
             <p className="teach-note" data-pa="teach.direct-note">
-              The text tells Freebuff to read Parachute's skill-writing guide on GitHub and write the skill file directly into your Parachute skills folder. Do not copy JSON out of Freebuff. Parachute watches the folder and speaks a confirmation when the new skill arrives. The text updates when you record or edit the task.
+              Parachute loads the mission text onto your clipboard. Paste it into a new chat on Freebuff. It starts with <code>/mission</code>, so Freebuff works on its own, reads Parachute's skill-writing guide on GitHub, and writes the skill file directly into your Parachute skills folder. Do not copy JSON out of Freebuff. Parachute waits for Freebuff to finish, then speaks a confirmation when the new skill arrives. The text updates when you record or edit the task.
             </p>
             {skillsDir ? (
               <div className="teach-path" data-pa="teach.skills-dir">
                 Freebuff writes to: <code>{skillsDir}</code>
+              </div>
+            ) : null}
+            {state?.clipboardMsg ? (
+              <div className="teach-flash" data-pa="teach.clipboard-msg">
+                {state.clipboardMsg}
+              </div>
+            ) : null}
+            {state?.mission ? (
+              <div
+                className={state.mission.status === 'finished' ? 'teach-ok' : 'teach-flash'}
+                data-pa="teach.mission"
+                data-status={state.mission.status}
+              >
+                {state.mission.status === 'finished'
+                  ? state.mission.via === 'manual'
+                    ? `Manual import finished. "${state.mission.skillName}" is installed. Say "${state.mission.phrase}" to run it.`
+                    : `Freebuff finished. "${state.mission.skillName}" is installed. Say "${state.mission.phrase}" to run it.`
+                  : 'Waiting for Freebuff to finish and write the skill file…'}
               </div>
             ) : null}
             <div className="teach-actions">
@@ -264,12 +271,7 @@ export default function TeachApp() {
                 Open Freebuff again
               </button>
             </div>
-            {copyMsg ? (
-              <div className="teach-flash" data-pa="teach.copy-msg">
-                {copyMsg}
-              </div>
-            ) : null}
-            <textarea className="teach-template" readOnly value={template} data-pa="teach.template" spellCheck={false} aria-label="Text to copy into Freebuff" />
+            <textarea className="teach-template" readOnly value={template} data-pa="teach.template" spellCheck={false} aria-label="Mission text to paste into Freebuff" />
           </section>
 
           <aside className="teach-side">

@@ -2,7 +2,7 @@
 
 **Makes verifiable repeatable tasks less repetitive.**
 
-Teach mode turns a task you show or speak into a local Parachute skill. Parachute opens Freebuff in your default browser and gives Freebuff a detailed prompt that tells it to write the skill file directly into the Parachute skills folder. Parachute detects the new file, says an audible confirmation, and can run the skill without a restart.
+Teach mode turns a task you show or speak into a local Parachute skill. Parachute opens Freebuff in your default browser, loads a `/mission` prompt onto your clipboard, and waits for Freebuff to write the skill file directly into the Parachute skills folder. You only paste the prompt into Freebuff once. Parachute detects the new file, says an audible confirmation, and can run the skill without a restart.
 
 ## How to start teach mode
 
@@ -36,23 +36,29 @@ If the ping fails, Parachute says `Waiting for Freebuff… retrying check N.` an
 
 **Self-recovery:** Stop, voice `stop`, the popup Close button, the teach window close button, or closing the teach window all cancel cleanly. The overlay, teach window, timers and buttons are reset. Start teach mode again at any time and it starts from the beginning with a fresh ping count.
 
-## 2. Copy window and Freebuff template
+## 2. Mission prompt and clipboard
 
 The teach window opens with this exact heading:
 
 > Copy this text into a new chat on Freebuff, answer all its questions as thoroughly as possible.
 
-**Copy text for Freebuff** copies a template that tells Freebuff to install the skill directly. It includes:
+The teach window opens without taking focus from the Freebuff browser. Parachute automatically writes the mission prompt to the clipboard, so you press Ctrl+V in a new Freebuff chat and nothing else. The teach window shows:
+
+`Mission text loaded on your clipboard. Paste it into a new chat on Freebuff.`
+
+The prompt starts with `/mission follow these instructions at https://raw.githubusercontent.com/amvuser81/Parachute/main/docs/FREEBUFF_SKILLS.md ...`. `/mission` is one word, lowercase, with one space after the `n`. It tells Freebuff to work autonomously and finish the task. It includes:
 
 - A link to the detailed GitHub guide for Freebuff: `https://raw.githubusercontent.com/amvuser81/Parachute/main/docs/FREEBUFF_SKILLS.md`.
 - The exact absolute `Skills folder` path for this user and the exact `Write the skill file to: ...\<id>.json` target path.
-- Rules to write the skill JSON file directly into that folder with a temporary file and rename, and not to paste JSON back to you when the write succeeds.
+- Rules to write the skill JSON file directly into that folder with a temporary file and rename, and not to paste text or JSON back when the write succeeds.
 - The task name, voice phrases, original request, and recorded steps.
 - Any skills already installed, so Freebuff can update one by `id`.
 - The full Parachute schema 1 format and every allowed step type.
-- Rules to add waits and `verifyText` steps, use safe steps only, and ask clarifying questions when needed.
+- Rules to add waits and `verifyText` steps, use safe steps only, and finish autonomously.
 
-The teach window shows `Freebuff writes to: <skills folder>`. The template updates again after each recorded step or edit. **Open Freebuff again** reopens the referral link.
+The teach window shows `Freebuff writes to: <skills folder>`. The template updates after each recorded step or edit. Parachute automatically reloads the clipboard with the updated mission text when the copy stage opens, after **Approve this workflow**, after **Save details**, after **Open Freebuff again**, and when you select **Copy text for Freebuff**. The log line `teach: mission text loaded to clipboard (<reason>, chars=N)` uses `copy-stage`, `workflow-approved`, `details-saved`, `open-link-again`, or `manual-copy`. The mission prompt text is not logged.
+
+If Parachute cannot write the clipboard, the teach window shows `Could not load the clipboard automatically. Select "Copy text for Freebuff", then paste it into Freebuff.` The button remains available as a manual fallback.
 
 The public agent guide is [FREEBUFF_SKILLS.md](FREEBUFF_SKILLS.md). It explains the correct `%APPDATA%\Parachute\skills` folder, the difference from the Parachute program folder, safe atomic writes, every schema rule, and how to recover if a write fails.
 
@@ -62,16 +68,21 @@ Freebuff should write the finished file to `<skills folder>\<id>.json`. For a ty
 
 `C:\Users\<name>\AppData\Roaming\Parachute\skills\<skill-id>.json`
 
-Parachute watches this folder while it runs (a file-system watcher plus a one-second check). When a new valid `.json` file appears:
+When the copy stage opens, Parachute starts waiting for Freebuff to finish. The popup status shows `Teach with Freebuff` and `Waiting for Freebuff to finish. Paste the mission in Freebuff.` The teach window shows `Waiting for Freebuff to finish and write the skill file…`. The log records `teach: freebuff mission waiting id=<draft id>`.
+
+Parachute watches this folder while it runs (a file-system watcher plus a one-second check). You can also finish a waiting mission with the manual backup: if you import a skill with the draft `id` by file, paste, drag and drop, or voice, the teach window changes to `Manual import finished. "<name>" is installed. Say "<phrase>" to run it.` and the log records `teach: mission finished via manual import id=<id>`. Manual import does not speak the new-skill confirmation; the skill is available in **Installed skills**.
+
+When Freebuff writes a valid `<id>.json` file whose `id` matches the draft skill id in the prompt:
 
 1. Parachute validates it with the strict direct-file rules in [FREEBUFF_SKILLS.md](FREEBUFF_SKILLS.md): the file name must be exactly `<id>.json`, `schema` must be the number `1`, all required fields and exact op names must be present, and optional fields must follow their rules. A valid skill is added to the installed skills list in the Teach window.
-2. Parachute speaks an audible confirmation through Windows speech synthesis: `New skill added: <name>. Say <first phrase> to run it.`
-3. When idle, the popup also shows that message. The log records `skills: changed added=<id>`, `announce: ...`, and `say start` / `say done`.
-4. You can say the new skill phrase right away. No restart is needed.
+2. The teach window changes to `Freebuff finished. "<name>" is installed. Say "<phrase>" to run it.` The popup shows `Freebuff finished. New skill added: <name>. Say <first phrase> to run it.` and its status says `Freebuff finished`.
+3. Parachute speaks the audible confirmation through Windows speech synthesis: `New skill added: <name>. Say <first phrase> to run it.`
+4. The log records `teach: freebuff mission finished id=<id> name=<name>`, `skills: changed added=<id>`, `announce: ...`, and `say start` / `say done`.
+5. You can say the new skill phrase right away. No restart is needed.
 
-When Freebuff writes a changed file with the same `id`, Parachute reloads it and says `Skill updated: <name>. Say <first phrase> to run it.` Writing identical content again is silent. Existing skills loaded at startup are not announced.
+When Freebuff writes a changed file with the same `id`, Parachute reloads it and says `Skill updated: <name>. Say <first phrase> to run it.` Writing identical content again is silent. Existing skills loaded at startup are not announced. If a valid file appears with a different `id`, Parachute still loads it and speaks the new-skill confirmation, but the teach mission stays on waiting because it waits for the `Skill id` shown in the prompt.
 
-Invalid files are skipped, logged as `skills: skipped invalid file <file>: <reason>`, and not announced. Temporary files that do not end in `.json` are ignored, so Freebuff can write safely with a `.json.tmp` file and rename it. Files written with a UTF-8 byte order mark are accepted. Removing a skill file removes it from the installed list without a spoken message.
+Invalid files are skipped, logged as `skills: skipped invalid file <file>: <reason>`, and not announced; Parachute keeps waiting for the valid file. Temporary files that do not end in `.json` are ignored, so Freebuff can write safely with a `.json.tmp` file and rename it. Files written with a UTF-8 byte order mark are accepted. Removing a skill file removes it from the installed list without a spoken message.
 
 **If Freebuff cannot write the file**, it should show one JSON block in chat. Use section 6 below to import it by hand.
 
@@ -115,7 +126,7 @@ When you tap **Approve this workflow**, Parachute saves the skill as a local JSO
 
 `%APPDATA%\Parachute\skills\<skill-id>.json`
 
-The teach window opens again with the approved state, the recorded steps, the updated template, and the installed skills list. You can change the task name and voice phrases and select **Save details**; the saved skill file updates immediately.
+The teach window opens again with the approved state, the recorded steps, the updated template, and the installed skills list. Parachute reloads the updated mission text onto your clipboard and waits again for Freebuff to write the updated skill file. You can paste it into Freebuff, or change the task name and voice phrases and select **Save details**; the saved skill file updates immediately and the clipboard loads the updated details.
 
 To run a saved skill, say one of its phrases while the popup is listening. A skill plan passes the same confidence checks as a built-in command.
 
@@ -203,7 +214,8 @@ The file rotates to `parachute.log.old` when it passes 512 KB. The log includes:
 - App version, tray creation, voice/OCR errors and helper exits.
 - Every plan start (built-in or skill id, confidence, steps), task done, confidence block before start, and mid-run stop with confidence and reason.
 - Every screen OCR action with timing, confidence, threshold, and match reason.
-- Freebuff link attempts, wait ping counts, download state, detection evidence, stage changes, copy stage mode, recording steps, undo, approval, skill saves, and cancellations.
+- Freebuff link attempts, wait ping counts, download state, detection evidence, stage changes, copy stage mode, clipboard mission loads (`teach: mission text loaded to clipboard`, `teach: clipboard load failed`), mission wait and finish lines (`teach: freebuff mission waiting id=...`, `teach: freebuff mission finished id=...`, `teach: mission finished via manual import id=...`), recording steps, undo, approval, skill saves, and cancellations.
+- The mission prompt text is not written to the log; only its character count is logged.
 - Skill folder watcher start, external additions, updates, removals, skipped invalid files, and file read errors.
 - Audible confirmation announcements and speech output start, done, or failure lines.
 - Skill import parse/save errors with the reason.
@@ -225,6 +237,7 @@ These environment variables are for local tests only:
 | `PA_TEST_FREEBUFF=found` | Wait ping reports Freebuff running immediately. |
 | `PA_TEST_FREEBUFF=delay2` | Wait ping reports missing for the first two checks, then running on check 3. |
 | `PA_TEST_SAY=1` | Speech output is simulated: no audio plays, and the log shows `say [test]: <text>`. |
+| `PA_TEST_CLIPBOARD=fail` | Clipboard writes fail with `Simulated clipboard failure`. Tests the manual copy fallback. |
 | `PA_READER_TEST=1` | Exposes `window.__paTest` in the popup for automated tests. |
 | `PA_SELFTEST=1` + `--smoke` | Runs the renderer self-test (`SELFTEST_PASS` or `SELFTEST_FAIL`) and exits. |
 
@@ -243,5 +256,9 @@ PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 - Voice recognition and links need a working microphone and default browser. The wait ping only checks local processes and files; it does not verify a Freebuff account.
 - The skills watcher only runs while Parachute is open. A skill file written while Parachute is closed loads at the next launch without an audible confirmation.
 - Audible confirmations use the default Windows speech synthesis voice. If no voice is installed, the log shows `say failed`; the new skill still loads and shows in the Teach window.
-- Parachute does not click or type inside Freebuff. You copy the prompt into a new Freebuff chat yourself; this avoids sending text to the wrong window or chat.
+- Parachute does not click or type inside Freebuff. It loads the `/mission` prompt onto your clipboard, and you paste it once into a new Freebuff chat yourself; this avoids sending text to the wrong window or chat.
+- Teach mode replaces the clipboard with the mission prompt. If another app changes the clipboard before you paste, select **Copy text for Freebuff** in the teach window.
+- Freebuff must support `/mission` for autonomous work. The prompt also includes the full skill format, so Freebuff can still finish if it cannot open the GitHub guide.
+- The mission wait looks for a valid skill file with the `Skill id` shown in the prompt. If Freebuff writes a different id, Parachute still announces the new skill, but the teach mission banner remains on waiting unless you finish it with manual import using the draft id.
+- The waiting status ends when the skill file is written; Parachute does not detect when Freebuff is still reading or thinking. You can keep Freebuff open and use **Stop** or **Done** at any time.
 - The popup never takes focus, so it has no taskbar button. Use the tray icon to show it.
