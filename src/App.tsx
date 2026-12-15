@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { buildPlan, stepLabel, type Step } from './lib/agent';
-import { bridge } from './lib/native';
+import { bridge, type FeedRegion, type OverlayItem, type ReaderResult, type ReaderStatus } from './lib/native';
 import { runSelfTest } from './lib/selftest';
 import { appMeta, uid, useDesktop } from './lib/store';
 import type { AgentCursor, Anno, Mode, Msg, OverlayText, ReviewReq, Status, StepView } from './lib/ui';
@@ -12,11 +12,6 @@ import { AgentCursorView, AnnotationLayer, OverlayTextView, ReviewModal, type Ri
 const DOCK: AppId[] = ['files', 'notes', 'mail', 'photos', 'browser', 'messages', 'settings'];
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
-type FeedRegion = {
-  screen: { x: number; y: number; width: number; height: number };
-  window: { x: number; y: number; width: number; height: number };
-};
 
 // Pick the largest part of the screen that the Parachute window does not cover.
 function computeCrop(r: FeedRegion): { x: number; y: number; w: number; h: number } | null {
@@ -34,6 +29,94 @@ function computeCrop(r: FeedRegion): { x: number; y: number; w: number; h: numbe
   ];
   const best = options.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a));
   return best.w * best.h > 0.15 ? best : null;
+}
+
+/* ---------------- Screen reader helpers ---------------- */
+
+type ReaderHit = { text: string; x: number; y: number; w: number; h: number };
+
+const normText = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+const secsOf = (ms?: number) => ((ms ?? 0) / 1000).toFixed(2);
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+const uniqueLines = (lines: { text?: string }[]): string[] => {
+  const out: string[] = [];
+  for (const l of lines || []) {
+    const t = (l.text || '').trim();
+    if (t.length >= 2 && !out.includes(t)) out.push(t);
+  }
+  return out;
+};
+
+// Find a word or a run of words on one OCR line and return its bounding box.
+function matchReaderWords(lines: { text: string; words?: { text: string; x: number; y: number; w: number; h: number }[] }[], query: string): ReaderHit | null {
+  const qWords = normText(query).split(' ').filter(Boolean);
+  const q = qWords.join(' ');
+  if (!q) return null;
+  let exact: ReaderHit | null = null;
+  let loose: ReaderHit | null = null;
+  const box = (group: { text: string; x: number; y: number; w: number; h: number }[]): ReaderHit => {
+    const x = Math.min(...group.map((g) => g.x));
+    const y = Math.min(...group.map((g) => g.y));
+    const x2 = Math.max(...group.map((g) => g.x + g.w));
+    const y2 = Math.max(...group.map((g) => g.y + g.h));
+    return { text: group.map((g) => g.text).join(' '), x, y, w: x2 - x, h: y2 - y };
+  };
+  for (const line of lines) {
+    const words = line.words || [];
+    if (!words.length) continue;
+    const norm = words.map((w) => normText(w.text));
+    // Exact match first: the whole phrase on one line, or one whole word.
+    if (!exact && qWords.length > 1) {
+      for (let i = 0; i + qWords.length <= words.length; i++) {
+        if (qWords.every((qw, k) => norm[i + k] === qw)) {
+          exact = box(words.slice(i, i + qWords.length));
+          break;
+        }
+      }
+    }
+    if (!exact && qWords.length === 1) {
+      const i = norm.indexOf(q);
+      if (i >= 0) exact = words[i];
+    }
+    if (exact) break;
+    // Fall back to a close match: part of a word, or most words of the phrase.
+    if (loose) continue;
+    if (qWords.length === 1) {
+      if (q.length >= 3) {
+        const i = norm.findIndex((n) => n && (n.includes(q) || (n.length >= 3 && q.includes(n))));
+        if (i >= 0) loose = words[i];
+      }
+    } else {
+      const pick = words.filter((_, k) => qWords.some((qw) => norm[k] === qw || (qw.length >= 4 && norm[k].includes(qw))));
+      if (pick.length && qWords.every((qw) => norm.some((n) => n === qw || (qw.length >= 4 && n.includes(qw))))) {
+        loose = box(pick);
+      }
+    }
+  }
+  return exact || loose;
+}
+
+function describeReader(r: ReaderResult, secs: string): string {
+  const wins = r.windows || [];
+  const front = wins.find((w) => w.front) || wins[0];
+  const out: string[] = [];
+  if (front) out.push(`Front window: "${clip(front.title, 64)}"${front.app ? ` (${front.app})` : ''} — ${front.w}×${front.h}`);
+  const texts = uniqueLines(r.lines || []);
+  if (texts.length) {
+    const shown = texts.slice(0, 8).map((t) => `"${clip(t, 50)}"`);
+    out.push(`Text on screen (${texts.length} lines): ${shown.join(', ')}${texts.length > 8 ? ', …' : ''}`);
+  } else {
+    out.push('No readable text is visible on the screen.');
+  }
+  const others = wins.filter((w) => w !== front).slice(0, 4).map((w) => `"${clip(w.title, 48)}"`);
+  if (others.length) out.push(`Other open windows: ${others.join(', ')}`);
+  return `${out.join('\n')}\n\n(Read in ${secs} s.)`;
 }
 
 export default function App() {
@@ -60,10 +143,12 @@ export default function App() {
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedCrop, setFeedCrop] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [speechNote, setSpeechNote] = useState<string | null>(null);
+  const [reader, setReader] = useState<ReaderStatus | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const readerScaleRef = useRef(1);
   const runRef = useRef(0);
   const busyRef = useRef(false);
   const teachRef = useRef(false);
@@ -132,6 +217,47 @@ export default function App() {
       b.overlayHide();
       console.log(`[livetest] overlay show=${shown.ok ? 'yes' : 'no'}`);
       console.log('LIVETEST_DONE');
+    }, 1500);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ---------------- screen reader status + check (only with PA_READER_TEST=1) ---------------- */
+
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    bridge.readerStatus().then(
+      (s) => {
+        if (alive) setReader(s);
+      },
+      () => {},
+    );
+    bridge.screenInfo().then(
+      (i) => {
+        readerScaleRef.current = i.scaleFactor || 1;
+      },
+      () => {},
+    );
+    const off = bridge.onReader((s) => setReader(s));
+    return () => {
+      alive = false;
+      if (typeof off === 'function') off();
+    };
+  }, []);
+
+  useEffect(() => {
+    const b = bridge;
+    if (!b?.readertest) return;
+    const t = window.setTimeout(async () => {
+      setMode('live');
+      await sleep(4600);
+      for (const cmd of ["what's on my screen?", 'read the text on my screen', 'show what you see']) {
+        console.log(`[screen] test "${cmd}" mode=${modeRef.current}`);
+        await runPlanRef.current(cmd, 'text');
+        await sleep(250);
+      }
+      console.log('READERTEST_DONE');
     }, 1500);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -262,7 +388,7 @@ export default function App() {
     let stream: MediaStream | null = null;
     setFeedError(null);
     navigator.mediaDevices
-      .getDisplayMedia({ video: { frameRate: 30 }, audio: false })
+      .getDisplayMedia({ video: { frameRate: 15 }, audio: false })
       .then((s) => {
         if (cancelled) {
           s.getTracks().forEach((t) => t.stop());
@@ -278,7 +404,16 @@ export default function App() {
           ?.setFeedActive(true)
           .then(() => bridge?.feedRegion())
           .then((r) => {
-            if (!cancelled && r) setFeedCrop(computeCrop(r));
+            if (!cancelled && r) {
+              readerScaleRef.current = r.scaleFactor || 1;
+              setFeedCrop(computeCrop(r));
+            }
+          })
+          .catch(() => {});
+        bridge
+          ?.readerLoad()
+          .then((s) => {
+            if (!cancelled) setReader(s);
           })
           .catch(() => {});
       })
@@ -299,11 +434,21 @@ export default function App() {
     };
   }, [mode]);
 
-  // Draw the part of the screen the Parachute window does not cover.
+  // Draw the part of the screen the Parachute window does not cover. Draw once
+  // per new video frame so the feed adds as little CPU load as possible.
   useEffect(() => {
     if (!feedCrop || !feedOn) return;
+    let stopped = false;
     let raf = 0;
+    let vfc = 0;
+    const video = videoRef.current as
+      | (HTMLVideoElement & {
+          requestVideoFrameCallback?: (cb: () => void) => number;
+          cancelVideoFrameCallback?: (handle: number) => void;
+        })
+      | null;
     const draw = () => {
+      if (stopped) return;
       const v = videoRef.current;
       const c = canvasRef.current;
       if (v && c && v.videoWidth > 0) {
@@ -325,10 +470,31 @@ export default function App() {
         const ctx = c.getContext('2d');
         if (ctx) ctx.drawImage(v, sx, sy, sw, sh, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
       }
-      raf = requestAnimationFrame(draw);
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    if (video && typeof video.requestVideoFrameCallback === 'function') {
+      const tick = () => {
+        draw();
+        if (!stopped) vfc = video.requestVideoFrameCallback!(tick);
+      };
+      vfc = video.requestVideoFrameCallback(tick);
+      return () => {
+        stopped = true;
+        try {
+          video.cancelVideoFrameCallback?.(vfc);
+        } catch {
+          /* ignore */
+        }
+      };
+    }
+    const loop = () => {
+      draw();
+      if (!stopped) raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+    };
   }, [feedCrop, feedOn]);
 
   function switchMode(next: Mode) {
@@ -686,6 +852,144 @@ export default function App() {
           }
           return true;
         }
+        case 'screen': {
+          if (!bridge) {
+            pushMsg('agent', 'Screen reading needs the installed Parachute Windows app. Open Live on Windows in the app.');
+            return true;
+          }
+          console.log(`[screen] step ${step.action}${step.query ? ` "${step.query}"` : ''}`);
+          setNote(step.note ?? 'Reading your screen');
+          const needWords = step.action === 'click' || step.action === 'locate';
+          const res = await bridge.readerRead({ words: needWords });
+          if (dead()) return false;
+          console.log(`[screen] ${step.action} ${res.ok ? 'ok' : 'fail'} ms=${res.ms ?? 0} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0}`);
+          if (!res.ok) {
+            const err = `I could not read the screen: ${res.error ?? 'the screen reader failed'}.`;
+            pushMsg('agent', err);
+            console.log('[screen] reply:', err);
+            return true;
+          }
+          const secs = secsOf(res.ms);
+          const scale = readerScaleRef.current || 1;
+          const toDip = (v: number) => v / scale;
+          if (step.action === 'describe') {
+            setActions((n) => n + 1);
+            const reply = describeReader(res, secs);
+            pushMsg('agent', reply);
+            console.log('[screen] reply:', reply.replace(/\n/g, ' | '));
+            return pause(20);
+          }
+          if (step.action === 'text') {
+            setActions((n) => n + 1);
+            const seen = uniqueLines(res.lines || []);
+            let reply: string;
+            if (!seen.length) {
+              reply = `I did not find readable text on your screen. (Read in ${secs} s.)`;
+            } else {
+              const shown = seen.slice(0, 30).map((t) => `• ${clip(t, 100)}`);
+              reply = `Text on your screen (${seen.length} lines, read in ${secs} s):\n${shown.join('\n')}${seen.length > 30 ? '\n…' : ''}`;
+            }
+            pushMsg('agent', reply);
+            console.log('[screen] reply:', reply.replace(/\n/g, ' | '));
+            return pause(20);
+          }
+          if (step.action === 'mark') {
+            setActions((n) => n + 1);
+            const items: OverlayItem[] = [];
+            const wins = (res.windows || []).slice(0, 4);
+            for (const w of wins) {
+              const x = toDip(w.x);
+              const y = toDip(w.y);
+              const ww = toDip(w.w);
+              const hh = toDip(w.h);
+              items.push({ id: uid('sw'), shape: 'box', x, y, w: ww, h: hh, tone: w.front ? 'accent' : 'warn' });
+              items.push({ id: uid('swl'), shape: 'label', x: x + ww / 2, y: y - 2, text: clip(w.title, 34), tone: w.front ? 'accent' : 'warn' });
+            }
+            const lines = res.lines || [];
+            for (const l of lines.slice(0, 20)) {
+              const label = (l.text || '').trim();
+              if (!label || l.w < 8 || l.h < 6) continue;
+              const x = toDip(l.x);
+              const y = toDip(l.y);
+              const ww = toDip(l.w);
+              const hh = toDip(l.h);
+              items.push({ id: uid('st'), shape: 'box', x, y, w: ww, h: hh, tone: 'ok' });
+              if (ww > 24) items.push({ id: uid('stl'), shape: 'label', x: x + ww / 2, y: y - 2, text: clip(label, 28), tone: 'ok' });
+            }
+            const boxes = items.filter((i) => i.shape === 'box').length;
+            if (!boxes) {
+              const reply = `I did not find clear text or windows to mark. (Read in ${secs} s.)`;
+              pushMsg('agent', reply);
+              console.log('[screen] reply:', reply);
+              return true;
+            }
+            setNote('Marking text and windows on your screen');
+            bridge.overlayDraw(items);
+            const reply = `Marked ${boxes} areas on your screen: ${wins.length} window${wins.length === 1 ? '' : 's'} and ${lines.length} text line${lines.length === 1 ? '' : 's'} found. (Read in ${secs} s.)`;
+            pushMsg('agent', reply);
+            console.log('[screen] reply:', reply);
+            const ok = await pause(4000);
+            bridge.overlayClear();
+            bridge.overlayHide();
+            return ok;
+          }
+          // click / locate: find the named text in the OCR words
+          const hit = matchReaderWords(res.lines || [], step.query ?? '');
+          if (!hit) {
+            const seen = uniqueLines(res.lines || []);
+            const sample = seen.slice(0, 8).map((t) => `"${clip(t, 36)}"`).join(', ');
+            const reply = `I could not find "${step.query ?? ''}" on your screen.${sample ? ` Text I could read: ${sample}${seen.length > 8 ? ', …' : ''}.` : ' I did not find readable text there.'}`;
+            pushMsg('agent', reply);
+            console.log('[screen] reply:', reply);
+            return true;
+          }
+          const cx = Math.round(hit.x + hit.w / 2);
+          const cy = Math.round(hit.y + hit.h / 2);
+          const ox = toDip(hit.x);
+          const oy = toDip(hit.y);
+          const ow = toDip(hit.w);
+          const oh = toDip(hit.h);
+          const shown = clip(hit.text, 40);
+          if (step.action === 'locate') {
+            setLastPick({ x: cx, y: cy });
+            lastPickRef.current = { x: cx, y: cy };
+            bridge.overlayDraw([
+              { id: uid('sf'), shape: 'circle', x: ox, y: oy, w: ow, h: oh, tone: 'accent' },
+              { id: uid('sfl'), shape: 'label', x: ox + ow / 2, y: oy - 2, text: shown, tone: 'accent' },
+            ]);
+            const reply = `I found "${shown}" at about ${cx}, ${cy} (read in ${secs} s). Say "click there" or "click ${shown}" to click it.`;
+            pushMsg('agent', reply);
+            console.log('[screen] reply:', reply);
+            const ok = await pause(2600);
+            bridge.overlayClear();
+            bridge.overlayHide();
+            return ok;
+          }
+          setNote(`Click "${shown}"`);
+          bridge.overlayDraw([{ id: uid('sc'), shape: 'circle', x: ox, y: oy, w: ow, h: oh, tone: 'accent' }]);
+          await pause(240);
+          if (dead()) {
+            bridge.overlayClear();
+            bridge.overlayHide();
+            return false;
+          }
+          const click = await bridge.input({ op: 'click', x: cx, y: cy });
+          if (dead()) return false;
+          if (!click.ok) {
+            bridge.overlayClear();
+            bridge.overlayHide();
+            pushMsg('agent', `Windows said: ${click.error ?? 'the click failed'}.`);
+            return true;
+          }
+          setActions((n) => n + 1);
+          const reply = `Clicked "${shown}" at ${cx}, ${cy} (read in ${secs} s).`;
+          pushMsg('agent', reply);
+          console.log('[screen] reply:', reply);
+          const ok = await pause(420);
+          bridge.overlayClear();
+          bridge.overlayHide();
+          return ok;
+        }
         default:
           return true;
       }
@@ -709,7 +1013,7 @@ export default function App() {
       return true;
     }
 
-    await pause(180);
+    await pause(modeRef.current === 'live' ? 40 : 180);
     if (dead()) return;
     setStatus('acting');
     await runSteps(plan.steps, true);
@@ -736,6 +1040,9 @@ export default function App() {
   const cssVars = { '--pa-accent': state.settings.accent } as CSSProperties;
   const openWindows = state.windows.filter((w) => !w.min);
   const busy = status === 'thinking' || status === 'acting';
+  const readerUi = reader?.state ?? 'idle';
+  const readerTag =
+    readerUi === 'ready' ? 'OCR ready' : readerUi === 'starting' ? 'OCR loading…' : readerUi === 'error' ? 'OCR off' : 'OCR';
 
   return (
     <div className="pa-app" data-theme={state.settings.dark ? 'dark' : 'light'} style={cssVars}>
@@ -768,6 +1075,12 @@ export default function App() {
             {mode === 'live' ? (feedOn ? 'Live screen feed' : 'Screen feed') : 'Screen feed · live'}
             <span style={{ opacity: 0.55, fontWeight: 500 }}>· not saved</span>
           </span>
+          {mode === 'live' ? (
+            <span className="pa-feed-tag" data-pa="reader.status" title="Windows OCR reads your screen on this computer">
+              <i className="pa-pulse" style={{ opacity: readerUi === 'ready' ? 1 : 0.3 }} />
+              {readerTag}
+            </span>
+          ) : null}
           <span className="pa-status-pill" data-busy={busy}>
             {busy ? (status === 'thinking' ? 'Thinking…' : 'Acting…') : listening ? 'Listening…' : 'Ready'}
           </span>
@@ -880,7 +1193,8 @@ export default function App() {
 
             {mode === 'live' && bridge ? (
               <div className="pa-live-tip">
-                Put this window to one side. Parachute acts on whatever is under your real cursor. Use <b>Pick point</b> to aim at something.
+                Put this window to one side. Ask <b>“what’s on my screen?”</b> to read the screen, or use <b>Pick point</b> to aim at
+                something.
               </div>
             ) : null}
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { bridge } from '../lib/native';
+import { bridge, type ReaderStatus } from '../lib/native';
 import { useDesktop } from '../lib/store';
 import type { SettingsState, Wallpaper } from '../lib/types';
 
@@ -48,6 +48,7 @@ export default function Settings() {
   const s = state.settings;
   const [note, setNote] = useState('');
   const [version, setVersion] = useState<string>(typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '');
+  const [reader, setReader] = useState<ReaderStatus | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -57,10 +58,33 @@ export default function Settings() {
       },
       () => {},
     );
+    let offReader: (() => void) | undefined;
+    if (bridge) {
+      bridge.readerStatus().then(
+        (s) => {
+          if (alive) setReader(s);
+        },
+        () => {},
+      );
+      offReader = bridge.onReader((s) => {
+        if (alive) setReader(s);
+      });
+    }
     return () => {
       alive = false;
+      if (typeof offReader === 'function') offReader();
     };
   }, []);
+
+  const readerLabel = !bridge
+    ? 'Windows OCR'
+    : reader?.state === 'ready'
+      ? 'Windows OCR · Ready'
+      : reader?.state === 'starting'
+        ? 'Windows OCR · Loading…'
+        : reader?.state === 'error'
+          ? 'Windows OCR · Off'
+          : 'Windows OCR';
 
   const patch = (p: Partial<SettingsState>) => {
     set((prev) => ({ ...prev, settings: { ...prev.settings, ...p } }));
@@ -196,6 +220,22 @@ export default function Settings() {
           </div>
           <span data-pa="settings.version" style={{ fontSize: 12.5, fontWeight: 650, flex: 'none' }}>
             Version {version || 'unknown'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 0 12px' }}>
+          <div>
+            <div style={headingStyle}>Screen reader</div>
+            <div style={hintStyle}>
+              {reader?.state === 'error'
+                ? `The screen reader could not start: ${reader.error ?? 'unknown error'}.`
+                : !bridge
+                  ? 'Windows OCR reads your screen in about half a second once it is ready inside the installed Windows app.'
+                  : 'Reads your screen in about half a second once it is ready in Live mode. It runs on this computer and needs no network.'}
+            </div>
+          </div>
+          <span data-pa="settings.reader" style={{ fontSize: 12.5, fontWeight: 650, flex: 'none' }}>
+            {readerLabel}
           </span>
         </div>
 

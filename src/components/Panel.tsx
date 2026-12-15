@@ -36,6 +36,9 @@ const LIVE_CHIPS = [
   'Type Hello from Parachute',
   'Press ctrl s',
   'Pick a point',
+  "What's on my screen?",
+  'Show what you see',
+  'Read the text on my screen',
   'Scroll down 3',
   'Screenshot',
   'Show the desktop',
@@ -113,7 +116,7 @@ export default function Panel(props: Props) {
               <div style={{ fontSize: 19, fontWeight: 750, letterSpacing: '-0.02em', lineHeight: 1.2 }}>Talk to your computer. Watch it happen.</div>
               <div className="pa-hint" style={{ marginTop: 6 }}>
                 {mode === 'live'
-                  ? 'Parachute moves your real mouse, types real keys and draws on your screen. Give a clear command, or pick a point and say “click there”.'
+                  ? 'Parachute reads your screen in about half a second, moves your real mouse, types real keys and draws on your screen. Ask “what’s on my screen?” or pick a point and say “click there”.'
                   : 'Parachute opens apps, clicks, types and draws on the desktop. Speak or type. Change direction at any time.'}
               </div>
             </div>

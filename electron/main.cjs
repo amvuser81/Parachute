@@ -30,7 +30,7 @@ if (!gotLock) {
 function copyScripts() {
   try {
     fs.mkdirSync(SCRIPTS_DIR, { recursive: true });
-    for (const name of ['input.ps1', 'speech.ps1']) {
+    for (const name of ['input.ps1', 'speech.ps1', 'screen.ps1']) {
       fs.copyFileSync(path.join(__dirname, 'scripts', name), path.join(SCRIPTS_DIR, name));
     }
   } catch (err) {
@@ -50,6 +50,7 @@ function startInput() {
   inputProc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
     windowsHide: true,
   });
+  if (inputProc.stdin) inputProc.stdin.on('error', () => {});
   let buf = '';
   inputProc.stdout.on('data', (chunk) => {
     buf += chunk.toString('utf8');
@@ -143,6 +144,167 @@ function stopSpeech() {
     speechProc = null;
   }
   return { ok: true };
+}
+
+/* ---------------- Fast screen reader (Windows OCR) ---------------- */
+
+let readerProc = null;
+let readerState = 'idle'; // idle | starting | ready | error
+let readerError = null;
+let readerWarmMs = 0;
+let readerSeq = 0;
+const pendingReader = new Map();
+
+function readerStatus() {
+  return { state: readerState, error: readerError, warmMs: readerWarmMs };
+}
+
+function pushReaderStatus() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('reader:event', readerStatus());
+}
+
+function setReaderState(state, error = null) {
+  readerState = state;
+  readerError = error;
+  pushReaderStatus();
+}
+
+function stopReader() {
+  const proc = readerProc;
+  readerProc = null;
+  for (const [, job] of pendingReader) job({ ok: false, error: 'The screen reader stopped.' });
+  pendingReader.clear();
+  if (proc) {
+    try {
+      proc.kill();
+    } catch (_err) {
+      /* already gone */
+    }
+  }
+  if (readerState !== 'error') {
+    readerState = 'idle';
+    readerError = null;
+  }
+}
+
+function startReader() {
+  if (readerProc) return;
+  const script = path.join(SCRIPTS_DIR, 'screen.ps1');
+  if (!fs.existsSync(script)) {
+    setReaderState('error', 'The screen reader script is missing.');
+    return;
+  }
+  setReaderState('starting');
+  let proc;
+  try {
+    proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      windowsHide: true,
+    });
+  } catch (err) {
+    setReaderState('error', err && err.message ? err.message : 'The screen reader could not start.');
+    return;
+  }
+  readerProc = proc;
+  if (proc.stdin) proc.stdin.on('error', () => {});
+  let buf = '';
+  proc.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch (_err) {
+        continue;
+      }
+      if (msg.type === 'ready') {
+        readerWarmMs = msg.ms || 0;
+        setReaderState('ready');
+        continue;
+      }
+      if (msg.type === 'error') {
+        setReaderState('error', msg.message || 'Windows OCR is not available.');
+        continue;
+      }
+      const job = pendingReader.get(msg.id);
+      if (job) {
+        pendingReader.delete(msg.id);
+        job(msg);
+      }
+    }
+  });
+  proc.stderr.on('data', () => {});
+  proc.on('error', (err) => {
+    if (readerProc !== proc) return;
+    readerProc = null;
+    setReaderState('error', err && err.message ? err.message : 'The screen reader failed.');
+    for (const [, job] of pendingReader) job({ ok: false, error: 'The screen reader failed.' });
+    pendingReader.clear();
+  });
+  proc.on('exit', () => {
+    if (readerProc !== proc) return;
+    readerProc = null;
+    for (const [, job] of pendingReader) job({ ok: false, error: 'The screen reader stopped.' });
+    pendingReader.clear();
+    if (readerState !== 'error') {
+      readerState = 'idle';
+      readerError = null;
+      pushReaderStatus();
+    }
+  });
+}
+
+function readScreen(options) {
+  return new Promise((resolve) => {
+    startReader();
+    if (!readerProc) {
+      resolve({ ok: false, error: readerError || 'The screen reader is not available.' });
+      return;
+    }
+    // Mask the Parachute window so the reader never picks up Parachute's own text.
+    // The reader always captures the primary screen, so measure the window
+    // against the primary display and skip the mask if the window is elsewhere.
+    let exclude = { x: 0, y: 0, w: 0, h: 0 };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const b = mainWindow.getBounds();
+      const display = screen.getPrimaryDisplay();
+      const pb = display.bounds;
+      const sc = display.scaleFactor || 1;
+      const ix = Math.max(b.x, pb.x);
+      const iy = Math.max(b.y, pb.y);
+      const ir = Math.min(b.x + b.width, pb.x + pb.width);
+      const ib = Math.min(b.y + b.height, pb.y + pb.height);
+      if (ir > ix && ib > iy) {
+        exclude = {
+          x: Math.round((ix - pb.x) * sc),
+          y: Math.round((iy - pb.y) * sc),
+          w: Math.round((ir - ix) * sc),
+          h: Math.round((ib - iy) * sc),
+        };
+      }
+    }
+    if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) overlayWin.hide();
+    const id = ++readerSeq;
+    const started = Date.now();
+    const timer = setTimeout(() => {
+      if (pendingReader.delete(id)) resolve({ ok: false, error: 'The screen reader took too long.' });
+    }, 20000);
+    pendingReader.set(id, (msg) => {
+      clearTimeout(timer);
+      resolve(msg.ok ? { ...msg, ms: Date.now() - started } : { ok: false, error: msg.error || 'The screen reader failed.' });
+    });
+    const withWords = !(options && options.words === false);
+    try {
+      readerProc.stdin.write(JSON.stringify({ id, op: 'read', exclude, words: withWords }) + '\n');
+    } catch (err) {
+      clearTimeout(timer);
+      pendingReader.delete(id);
+      resolve({ ok: false, error: err && err.message ? err.message : 'The screen reader is busy.' });
+    }
+  });
 }
 
 /* ---------------- Overlay window ---------------- */
@@ -303,6 +465,13 @@ ipcMain.on('overlay:picked', (_event, payload) => {
 ipcMain.handle('speech:start', () => startSpeech());
 ipcMain.handle('speech:stop', () => stopSpeech());
 
+ipcMain.handle('reader:status', () => readerStatus());
+ipcMain.handle('reader:load', () => {
+  startReader();
+  return readerStatus();
+});
+ipcMain.handle('reader:read', (_event, options) => readScreen(options));
+
 ipcMain.handle('app:info', () => ({
   version: app.getVersion(),
   platform: process.platform,
@@ -346,7 +515,8 @@ ipcMain.handle('feed:region', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return null;
   const b = mainWindow.getBounds();
   const display = screen.getDisplayMatching(b);
-  return { screen: display.bounds, window: b };
+  // Reader coordinates are primary-screen pixels, so report the primary scale.
+  return { screen: display.bounds, window: b, scaleFactor: screen.getPrimaryDisplay().scaleFactor };
 });
 
 /* ---------------- Main window ---------------- */
@@ -373,6 +543,7 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
     stopSpeech();
+    stopReader();
     if (overlayWin && !overlayWin.isDestroyed()) overlayWin.close();
     if (inputProc) {
       try {
@@ -388,7 +559,10 @@ function createWindow() {
   if (SMOKE) {
     mainWindow.webContents.on('console-message', (_e, _level, message) => {
       console.log('[renderer]', message);
-      if (typeof message === 'string' && (message.indexOf('SELFTEST_DONE') >= 0 || message.indexOf('LIVETEST_DONE') >= 0)) {
+      if (
+        typeof message === 'string' &&
+        (message.indexOf('SELFTEST_DONE') >= 0 || message.indexOf('LIVETEST_DONE') >= 0 || message.indexOf('READERTEST_DONE') >= 0)
+      ) {
         setTimeout(() => app.quit(), 300);
       }
     });
@@ -414,7 +588,7 @@ function createWindow() {
     });
   }
 
-  if (SMOKE && process.env.PA_SELFTEST !== '1' && process.env.PA_LIVE_TEST !== '1') {
+  if (SMOKE && process.env.PA_SELFTEST !== '1' && process.env.PA_LIVE_TEST !== '1' && process.env.PA_READER_TEST !== '1') {
     mainWindow.webContents.once('did-finish-load', () => {
       setTimeout(() => {
         console.log('PARACHUTE_SMOKE_OK');
@@ -438,6 +612,10 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  startReader();
+  // Warm the input helper at launch so the first click or open is not slow.
+  startInput();
+  sendInput({ op: 'ping' });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -450,6 +628,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   stopSpeech();
+  stopReader();
   if (inputProc) {
     try {
       inputProc.kill();

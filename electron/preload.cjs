@@ -9,9 +9,10 @@ function subscribe(channel, cb) {
 contextBridge.exposeInMainWorld('parachute', {
   desktop: true,
   platform: process.platform,
-  version: process.env.PA_VERSION || '0.0.4',
+  version: process.env.PA_VERSION || '0.0.5',
   selftest: process.env.PA_SELFTEST === '1',
   livetest: process.env.PA_LIVE_TEST === '1',
+  readertest: process.env.PA_READER_TEST === '1',
 
   // Real input / OS actions
   input: (cmd) => ipcRenderer.invoke('native:input', cmd),
@@ -36,4 +37,10 @@ contextBridge.exposeInMainWorld('parachute', {
   appInfo: () => ipcRenderer.invoke('app:info'),
   setFeedActive: (on) => ipcRenderer.invoke('feed:active', on),
   feedRegion: () => ipcRenderer.invoke('feed:region'),
+
+  // Fast screen reader (Windows OCR, runs locally)
+  readerStatus: () => ipcRenderer.invoke('reader:status'),
+  readerLoad: () => ipcRenderer.invoke('reader:load'),
+  readerRead: (options) => ipcRenderer.invoke('reader:read', options),
+  onReader: (cb) => subscribe('reader:event', cb),
 });

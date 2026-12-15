@@ -29,7 +29,8 @@ export type Step =
   | { kind: 'pick' }
   | { kind: 'clickPicked' }
   | { kind: 'liveAnno'; draw: import('./native').OverlayItem[]; ms: number }
-  | { kind: 'liveClear' };
+  | { kind: 'liveClear' }
+  | { kind: 'screen'; action: 'describe' | 'text' | 'mark' | 'click' | 'locate'; query?: string; note?: string };
 
 export interface Plan {
   title: string;
@@ -75,6 +76,17 @@ export function stepLabel(step: Step): string {
       return 'Draw on your desktop';
     case 'liveClear':
       return 'Clear overlay';
+    case 'screen':
+      return (
+        step.note ??
+        (step.action === 'click' || step.action === 'locate'
+          ? `Find "${step.query ?? ''}" on screen`
+          : step.action === 'text'
+            ? 'Read text on screen'
+            : step.action === 'mark'
+              ? 'Mark what I see'
+              : 'Read your screen')
+      );
   }
 }
 
@@ -191,6 +203,9 @@ const STUDIO_HELP =
 
 const LIVE_HELP =
   'In Live mode I act on your real Windows desktop:\n' +
+  '• "what\'s on my screen?" — reads your screen in about half a second\n' +
+  '• "read the text on my screen" or "show what you see"\n' +
+  '• "click <text>" or "find <text>" (for example "click Save")\n' +
   '• "open notepad" or "open calculator"\n' +
   '• "type Hello from Parachute"\n' +
   '• "press ctrl s" or "press enter"\n' +
@@ -199,7 +214,7 @@ const LIVE_HELP =
   '• "scroll down 4"\n' +
   '• "screenshot" (saves to Pictures\\Parachute)\n' +
   '• "show the desktop"\n' +
-  'Live mode follows clear commands and does not see your screen. Switch to Studio to try the full demo.';
+  'Screen reading uses Windows OCR on this computer. Switch to Studio to try the full demo.';
 
 /* ------------------------------------------------------------------ */
 /* Teach mode                                                          */
@@ -300,6 +315,15 @@ function toSendKeys(input: string): string {
   return mods.join('') + key;
 }
 
+function screenQuery(raw: string): string {
+  let q = raw.trim().replace(/^["'\u201c\u201d]+|["'\u201c\u201d]+$/g, '').trim();
+  for (let i = 0; i < 4; i++) {
+    q = q.replace(/^(?:at|on|the|text|word|button|label|item|option)\s+/i, '').trim();
+    q = q.replace(/\s+(?:button|link|tab|icon|item|option|label|field|box)$/i, '').trim();
+  }
+  return q;
+}
+
 function livePlan(raw: string, ctx: PlanCtx): Plan | null {
   const low = raw.toLowerCase().trim();
 
@@ -351,11 +375,39 @@ function livePlan(raw: string, ctx: PlanCtx): Plan | null {
     return { title: 'Keys', steps: [{ kind: 'native', cmd: { op: 'keys', keys: seq }, note: `Press ${pressM[1].trim()}` }, { kind: 'say', text: `Pressed ${pressM[1].trim()}.` }] };
   }
 
-  if (/^(?:is something|what does this do|read my screen|what is on my screen|what's on my screen|what do you see)/.test(low)) {
-    return {
-      title: 'Live limits',
-      steps: [{ kind: 'say', text: 'Live mode sends real clicks and keys, but it does not read your screen. It follows clear commands like "open notepad", "type ...", "press ctrl s", "pick a point" or "screenshot". Switch to Studio for the full guided demo.' }],
-    };
+  /* screen reading: Windows OCR + open window list, fast */
+  if (/^(?:what(?:'s| is) on (?:my|the) screen|what do you see(?: on (?:my|the) screen)?|describe (?:my |the )?screen|what am i looking at|look at (?:my |the )?screen|read (?:my |the )?screen)\s*\??$/.test(low)) {
+    return { title: 'Read screen', steps: [{ kind: 'screen', action: 'describe', note: 'Read your screen' }] };
+  }
+  if (
+    /^(?:read|show)(?: me)?(?: the)?(?: text| words| writing)(?: on (?:my |the )?screen)?$/.test(low) ||
+    /^what(?:'s| is)(?: the)? (?:text|words|writing)(?: on (?:my |the )?screen)?\??$/.test(low) ||
+    /^ocr(?: the screen)?$/.test(low)
+  ) {
+    return { title: 'Read text', steps: [{ kind: 'screen', action: 'text', note: 'Read text on screen' }] };
+  }
+  if (
+    /^(?:show|mark|highlight|outline)(?: me)? what you see$/.test(low) ||
+    /^(?:show|mark|highlight|outline)(?: me)?(?: the)? (?:objects|things|text)(?: on (?:my |the )?screen)?$/.test(low) ||
+    /^what objects (?:are|do you see)/.test(low)
+  ) {
+    return { title: 'Mark what I see', steps: [{ kind: 'screen', action: 'mark', note: 'Mark text and windows' }] };
+  }
+  const locateM = raw.match(
+    /^(?:find|locate|where(?:'s| is))\s+(?:the\s+)?(?:text\s+|word\s+)?["\u201c']?(.+?)["\u201d']?(?:\s+(?:button|link|tab|icon|item|option|label))?(?:\s+on\s+(?:my\s+|the\s+)?screen)?\s*\??$/i,
+  );
+  if (locateM) {
+    const q = screenQuery(locateM[1]);
+    if (q) return { title: 'Find on screen', steps: [{ kind: 'screen', action: 'locate', query: q, note: `Find "${q}" on screen` }] };
+  }
+  const clickTextM = raw.match(
+    /^(?:click|tap)(?:\s+on)?\s+(?:the\s+)?(?:text\s+|word\s+)?["\u201c']?(.+?)["\u201d']?(?:\s+(?:button|link|tab|icon|item|option|label))?\s*$/i,
+  );
+  if (clickTextM) {
+    const q = screenQuery(clickTextM[1]);
+    if (q && !/^(?:there|here|it|that|that point|the point|the picked point)$/i.test(q)) {
+      return { title: 'Click text', steps: [{ kind: 'screen', action: 'click', query: q, note: `Click "${q}" on screen` }] };
+    }
   }
 
   const recipe = raw.match(/^(?:show|give|display|pull up)\s+(?:me\s+)?(?:a\s+)?recipe(?:\s+(?:for|card for|with)\s+(.+))?$/i);
@@ -418,7 +470,7 @@ function studioPlan(raw: string, s: DesktopState, ctx: PlanCtx): Plan | null {
   }
 
   /* screen awareness */
-  if (/what(?:'s| is) on my screen|what do you see|describe (?:my |the )?screen|what am i looking at|read (?:my |the )?screen/.test(low)) {
+  if (/what(?:'s| is) on (?:my|the) screen|what do you see|describe (?:my |the )?screen|what am i looking at|read (?:my |the )?screen/.test(low)) {
     return { title: 'Screen check', steps: [{ kind: 'say', text: describeScreen(s) }] };
   }
 
@@ -1038,7 +1090,7 @@ export function buildPlan(raw: string, s: DesktopState, ctx: PlanCtx): Plan | nu
     if (live) return live;
     return {
       title: 'Not sure',
-      steps: [{ kind: 'say', text: `I could not run that in Live mode. I follow clear commands like:\n• "open notepad"\n• "type Hello"\n• "press ctrl s"\n• "pick a point" then "click there"\n• "scroll down 3"\n• "screenshot"\nSwitch to Studio for the full guided demo.` }],
+      steps: [{ kind: 'say', text: `I could not run that in Live mode. I follow clear commands like:\n• "what's on my screen?"\n• "read the text on my screen" or "show what you see"\n• "click <text>" or "find <text>"\n• "open notepad"\n• "type Hello"\n• "press ctrl s"\n• "pick a point" then "click there"\n• "scroll down 3"\n• "screenshot"\nSwitch to Studio for the full guided demo.` }],
     };
   }
   const studio = studioPlan(raw, s, ctx);

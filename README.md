@@ -14,6 +14,7 @@ Parachute is an independent desktop app. All of its code, its interface and the 
 | --- | --- |
 | Voice and text | Talk with the mic button (Windows speech recognition) or type. Mix both in one session. A new command interrupts the current task and changes direction. |
 | Live screen feed | In **Live on Windows** mode, Parachute shows a live video feed of your desktop. The feed and audio are never stored. |
+| Fast screen reading | In Live mode, ask "what's on my screen?", "read the text on my screen" or "show what you see". Windows OCR finds windows and text in about half a second once the reader is ready. "Find Save" or "click Save" acts on the text you name. |
 | Real actions | Live mode moves your real mouse, clicks, scrolls, types text, sends key presses, opens apps, takes screenshots and shows your desktop. |
 | On-screen overlay | A transparent layer over your whole screen shows circles, boxes, arrows, labels and cards. You can change the overlay text and background colors by voice. |
 | Live captions | Short captions tell you what Parachute is doing while it works. |
@@ -24,7 +25,7 @@ Parachute is an independent desktop app. All of its code, its interface and the 
 | Speed tiers | **Default** (up to 17x) and **Fastest** (up to 26x). Fastest runs actions faster and uses more of your allowance. |
 | Mouse speed | A slider in Settings, or say "move the mouse faster" / "slow down". |
 | Studio demo desktop | A full simulated Windows desktop with 7 apps: Files, Notes, Mail, Photos, Browser (with a playable 2048 game and a gear shop), Messages and Settings. Everything the agent does here is real: it clicks real buttons and types into real fields. |
-| Screen awareness | Ask "what's on my screen?" and Parachute describes the open windows, notes, mail, photos, browser and cart. |
+| Screen awareness | Ask "what's on my screen?" in Studio and Parachute describes the open windows, notes, mail, photos, browser and cart. In Live mode it reads your real screen. |
 | Voice commands for games | Play 2048 by saying "up", "down", "left", "right". |
 | Point picker | In Live mode, press **Pick point**, click anywhere on your screen, then say "click there". |
 
@@ -32,16 +33,16 @@ Parachute is an independent desktop app. All of its code, its interface and the 
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.4.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.4/Parachute-Setup-0.0.4.exe) (88 MB).
+1. Download the installer: [Parachute-Setup-0.0.5.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.5/Parachute-Setup-0.0.5.exe) (88 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu.
 
 The installer is per-user, so it does not need administrator rights. The build is signed with a self-signed certificate for amvuser81, so Windows may still show a SmartScreen warning: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.4
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.4/Parachute-Setup-0.0.4.exe
-- SHA-256: `6994a6fb6cc2461b250934b720537e5bc71eff8cd8c3540b7b11df7d95ea8324` (size 88,112,608 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.5
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.5/Parachute-Setup-0.0.5.exe
+- SHA-256: `20765c759909ca89d98869f94c0cd04df89b2a55139ffe342a99ed8a31327f39` (size 88,119,608 bytes)
 
 Build the installer from source with `npm install` then `npm run dist`.
 
@@ -57,6 +58,11 @@ Build the installer from source with `npm install` then `npm run dist`.
 
 | Say or type | Result |
 | --- | --- |
+| `what's on my screen?` | Reads the visible windows and text in about half a second |
+| `read the text on my screen` | Lists the text Windows OCR finds on screen |
+| `show what you see` | Draws boxes around the open windows and text lines |
+| `find Save` | Circles that text and saves its point; then say `click there` |
+| `click Save` | Finds that text on screen and clicks it |
 | `open notepad` | Opens an app (notepad, calculator, paint, explorer, edge, settings, terminal, task manager, store and more) |
 | `open example.com` | Opens a website in your default browser |
 | `type Hello from Parachute` | Types the text into the focused window |
@@ -97,6 +103,7 @@ If Windows has no speech language installed, Parachute shows a message and you c
 ## Privacy
 
 - Screen video, frames and microphone audio are never written to disk and never sent anywhere.
+- Screen reading uses Windows OCR on your computer. Each read is kept in memory for the moment it takes and is never stored or sent anywhere.
 - Sessions are not saved. Closing the app clears the desktop state.
 - Parachute has no analytics, no accounts and no network calls.
 - Screenshots you ask for are saved locally in `Pictures\Parachute`.
@@ -142,7 +149,8 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 ## How it is built
 
 - **Electron 33** shell with a React 18 + TypeScript renderer (Vite).
-- `electron/main.cjs` owns the window, a transparent always-on-top overlay window, a live screen feed (`getDisplayMedia`), the voice helper and the input helper.
+- `electron/main.cjs` owns the window, a transparent always-on-top overlay window, a live screen feed (`getDisplayMedia`), the voice helper, the screen-reader helper and the input helper.
+- `electron/scripts/screen.ps1` is one long-lived PowerShell process. It uses Windows OCR (`Windows.Media.Ocr`) and Win32 window calls to read the screen in about half a second. It masks the Parachute window, so Parachute never reads its own text. When Parachute is docked to one side, it reads the strip beside it plus any small bands such as the taskbar.
 - `electron/scripts/input.ps1` is one long-lived PowerShell process. It loads Win32 calls once and handles mouse moves, clicks, the wheel, text via clipboard paste, key presses via `SendKeys`, app launch and screenshots.
 - `electron/scripts/speech.ps1` runs Windows `System.Speech` dictation and streams recognized phrases to the app.
 - `src/lib/agent.ts` turns a sentence into a plan of steps: click a UI control, type into a field, circle something, wait for a click, ask for review, or send a real Windows action.
@@ -151,7 +159,9 @@ Check the signed installer (the name shows the version): `Get-AuthenticodeSignat
 
 ## Limits
 
-- Live mode follows clear commands. It does not see your screen and does not plan open-ended tasks, because it has no vision model inside. Studio mode shows the full guided experience.
+- Live mode reads what is visible on the primary screen. It cannot read hidden text, and OCR can misread small or stylised text.
+- Screen reading needs a Windows OCR language pack. English comes with Windows. To add another language, open **Settings > Time & language > Language & region**.
+- Right after launch the screen reader takes a few seconds to start. The top bar shows **OCR loading…** until it is ready.
 - A few apps block simulated input (elevated windows, some games). Parachute sends the same input a person would.
 - Windows speech recognition quality depends on your microphone and installed language.
 - The Studio desktop is a demo desktop. It does not change your real files.
