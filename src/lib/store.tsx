@@ -45,7 +45,7 @@ export const seedState: DesktopState = {
     items: [
       { id: 'f1', name: 'Quarterly plan', kind: 'doc', size: 48213, deleted: false, parent: null },
       { id: 'f2', name: 'Trail photos', kind: 'folder', size: 0, deleted: false, parent: null },
-      { id: 'f3', name: 'Demo notes', kind: 'doc', size: 12044, deleted: false, parent: null },
+      { id: 'f3', name: 'Trip notes', kind: 'doc', size: 12044, deleted: false, parent: null },
       { id: 'f4', name: 'descent.png', kind: 'image', size: 942311, deleted: false, parent: null },
       { id: 'f5', name: 'old screenshots', kind: 'folder', size: 0, deleted: false, parent: null },
       { id: 'f6', name: 'invoice-may', kind: 'doc', size: 23110, deleted: false, parent: null },

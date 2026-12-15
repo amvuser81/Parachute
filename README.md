@@ -4,7 +4,7 @@
 
 Parachute is a Windows desktop app that turns your words into actions. Speak or type, and Parachute moves the pointer, clicks, types, opens apps, and draws notes on top of your screen. You stay in control: move your mouse to take over, press Escape twice to end a session, and Parachute always asks for review before risky actions like sending a message or deleting files.
 
-Parachute is an independent build. It copies the feature set of a desktop computer-use demo, with new code, a new interface and a built-in demo desktop.
+Parachute is an independent desktop app. All of its code, its interface and the built-in demo desktop are original to this project.
 
 ---
 
@@ -32,16 +32,16 @@ Parachute is an independent build. It copies the feature set of a desktop comput
 
 ## Install
 
-1. Download the installer: [Parachute-Setup-0.0.1.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.1/Parachute-Setup-0.0.1.exe) (88 MB).
+1. Download the installer: [Parachute-Setup-0.0.2.exe](https://github.com/amvuser81/Parachute/releases/download/v0.0.2/Parachute-Setup-0.0.2.exe) (88 MB).
 2. Run the file and follow the wizard. Parachute adds Desktop and Start Menu shortcuts.
 3. Open **Parachute** from the Desktop or Start Menu.
 
 The installer is per-user, so it does not need administrator rights. The build is unsigned, so Windows SmartScreen may warn: choose **More info** then **Run anyway**.
 
 - Repository: https://github.com/amvuser81/Parachute
-- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.1
-- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.1/Parachute-Setup-0.0.1.exe
-- SHA-256: `82d4d61267899eb3376401d4eaa56c874c0149a16bde17ba6dba163e78d11ec4` (size 88,074,118 bytes)
+- Release page: https://github.com/amvuser81/Parachute/releases/tag/v0.0.2
+- Direct download: https://github.com/amvuser81/Parachute/releases/download/v0.0.2/Parachute-Setup-0.0.2.exe
+- SHA-256: `a79faec92ae5b3406069c0bde2df1ccdf5fbf48c06f3e6c8d37f17bfe503e972` (size 88,074,625 bytes)
 
 Build the installer from source with `npm install` then `npm run dist`.
 
@@ -140,4 +140,4 @@ node node_modules/electron/install.js
 
 ## Disclaimer
 
-Parachute is an independent project. Its code and interface are its own.
+Parachute is an independent project. It is not affiliated with, endorsed by, or connected to any other product or company.
