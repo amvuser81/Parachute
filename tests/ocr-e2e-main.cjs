@@ -122,6 +122,13 @@ async function runReal(ctx, check, popup) {
   const info = await popupEval(popup, 'window.parachute.screenInfo()');
   check('primary display is large enough for the rendered fixture', info.width >= 1280 && info.height >= 720, info);
 
+  const fixtureUia = await popupEval(popup, 'window.parachute.readerUia()');
+  check(
+    'OCR fixture ignores accessibility controls from background windows',
+    fixtureUia && fixtureUia.ok === true && Array.isArray(fixtureUia.elements) && fixtureUia.elements.length === 0,
+    fixtureUia && fixtureUia.elements ? fixtureUia.elements.slice(0, 3) : fixtureUia,
+  );
+
   const primary = await popupEval(popup, 'window.parachute.readerRead({ words: true })');
   const primaryText = (primary.lines || []).map((l) => l.text).join(' | ');
   check(

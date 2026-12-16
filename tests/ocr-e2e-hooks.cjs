@@ -116,9 +116,20 @@ function onReady(ctx) {
   }
 }
 
+/* The OCR fixture window belongs to this process, so the real accessibility reader
+   skips it and reads whichever app is behind it. During the OCR fixture run, ignore
+   background windows so open apps like Chrome cannot add controls to the test. */
+async function readerUia() {
+  if (process.env.PA_OCR_FIXTURE === '1') {
+    return { ok: true, elements: [], window: null, ms: 0 };
+  }
+  return null;
+}
+
 module.exports = {
   afterScreenRead,
   verifyScreen,
+  readerUia,
   onReady,
   // Simulated phrases come from window.__paTest, so keep the real microphone out of tests.
   skipSpeech: process.env.PA_READER_TEST === '1' || process.env.PA_SELFTEST === '1',

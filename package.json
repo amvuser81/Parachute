@@ -1,7 +1,7 @@
 {
   "name": "parachute",
   "private": true,
-  "version": "0.0.12",
+  "version": "0.0.13",
   "description": "Parachute — control your whole PC with your voice. A small always-listening Windows popup.",
   "author": "Parachute",
   "type": "module",
