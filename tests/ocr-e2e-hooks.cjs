@@ -122,4 +122,6 @@ module.exports = {
   onReady,
   // Simulated phrases come from window.__paTest, so keep the real microphone out of tests.
   skipSpeech: process.env.PA_READER_TEST === '1' || process.env.PA_SELFTEST === '1',
+  // Tests never open a browser for the teach flow.
+  freebuffOpen: () => ({ ok: true, opened: false, url: 'https://freebuff.com/' }),
 };

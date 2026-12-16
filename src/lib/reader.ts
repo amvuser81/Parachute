@@ -73,8 +73,9 @@ function editDistance(a: string, b: string): number {
 export function tokenConfidence(q: string, w: string): number {
   if (!q || !w) return 0;
   if (q === w) return 1;
-  if (q.length >= 3 && w.length >= 3 && (w.includes(q) || q.includes(w))) {
-    // A whole word inside a longer word (or the reverse), for example "save" vs "savechanges".
+  if (q.length >= 3 && w.length >= 3 && (w.startsWith(q) || q.startsWith(w))) {
+    // A prefix inside a longer word (or the reverse), for example "save" vs "savechanges".
+    // Suffix-only overlaps such as "right" inside "alrighty" are not a match.
     return 0.82 + 0.12 * (Math.min(q.length, w.length) / Math.max(q.length, w.length));
   }
   const d = editDistance(q, w);

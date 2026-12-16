@@ -1,0 +1,1 @@
+parakeet/tdt-0.6b-v3-q8_0.gguf filter=lfs diff=lfs merge=lfs -text

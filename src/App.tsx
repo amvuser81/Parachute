@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   COMMAND_CONFIDENCE,
+  isChatterPhrase,
   isPauseListenPhrase,
   isQuitPhrase,
   isResumeListenPhrase,
@@ -13,18 +14,22 @@ import {
 import {
   bridge,
   type OverlayItem,
+  type ParachuteBridge,
   type ReaderLine,
+  type ReaderResult,
   type ReaderStatus,
   type ReaderVerifyResult,
   type SkillsChangedEvent,
   type SpeechStatus,
   type SpeechTranscribeResult,
+  type UiaResult,
 } from './lib/native';
+import { chooseTarget, uiaElementAtPoint, type TargetActionKind } from './lib/targeting';
+import { correctTranscript, type TranscriptContext } from './lib/transcriptFix';
 import { checkOcrTarget, verifyReaderLines, type VerifiedLinesResult } from './lib/ocrCheck';
 import {
   clip,
   describeReader,
-  matchReaderWordsDetailed,
   normText,
   secsOf,
   TARGET_CONFIDENCE,
@@ -72,7 +77,7 @@ import {
 import {
   VoiceCapture,
   cleanTranscript,
-  isLikelyWhisperNoise,
+  isLikelySpeechNoise,
   isVirtualMicLabel,
   pickableMicrophones,
   type MicDeviceLike,
@@ -102,6 +107,7 @@ interface StepResult {
 
 interface ScreenResult extends StepResult {
   reply: string;
+  missing?: boolean;
 }
 
 interface PopupAction {
@@ -158,6 +164,9 @@ export default function App() {
   const skillsRef = useRef<Skill[]>([]);
   const [pendingTeach, setPendingTeachState] = useState<PendingTeach | null>(null);
   const pendingTeachRef = useRef<PendingTeach | null>(null);
+  const pendingTeachAnswerRef = useRef<PendingTeach | null>(null);
+  const pendingTeachTimerRef = useRef<number | null>(null);
+  const selfHealTeachRef = useRef<() => void>(() => {});
   const [waitInfo, setWaitInfo] = useState<WaitInfo | null>(null);
   const waitRef = useRef<WaitInfo | null>(null);
   const [waitCaption, setWaitCaptionState] = useState('');
@@ -218,9 +227,55 @@ export default function App() {
     setSkillsState(list);
   }
 
+  function clearPendingTeachAnswer() {
+    pendingTeachAnswerRef.current = null;
+    if (pendingTeachTimerRef.current !== null) {
+      window.clearTimeout(pendingTeachTimerRef.current);
+      pendingTeachTimerRef.current = null;
+    }
+  }
+
   function setPendingTeach(p: PendingTeach | null) {
+    if (p) clearPendingTeachAnswer();
     pendingTeachRef.current = p;
     setPendingTeachState(p);
+  }
+
+  function clearPendingTeach() {
+    clearPendingTeachAnswer();
+    pendingTeachRef.current = null;
+    setPendingTeachState(null);
+  }
+
+  // If the user starts talking while the teach offer is on screen, hide the offer at once.
+  // The next transcript still counts as an answer: "yes" opens teach mode, anything else is a new command.
+  function selfHealPendingTeachOnTalk() {
+    const offer = pendingTeachRef.current;
+    if (!offer) return;
+    pendingTeachAnswerRef.current = offer;
+    pendingTeachRef.current = null;
+    setPendingTeachState(null);
+    setReply('');
+    clearPendingTeachAnswerTimerOnly();
+    pendingTeachTimerRef.current = window.setTimeout(() => {
+      pendingTeachAnswerRef.current = null;
+      pendingTeachTimerRef.current = null;
+    }, 12000);
+    bridge?.log('teach: offer dismissed when user started talking (self-heal)');
+  }
+
+  function clearPendingTeachAnswerTimerOnly() {
+    if (pendingTeachTimerRef.current !== null) {
+      window.clearTimeout(pendingTeachTimerRef.current);
+      pendingTeachTimerRef.current = null;
+    }
+  }
+  selfHealTeachRef.current = selfHealPendingTeachOnTalk;
+
+  // Shared by the real microphone phase callback and the test talk-start hook.
+  function handleVoicePhase(phase: VoicePhase) {
+    setVoicePhase(phase);
+    if (phase === 'hearing' || phase === 'transcribing') selfHealTeachRef.current();
   }
 
   function setWaitCaption(v: string) {
@@ -513,6 +568,7 @@ export default function App() {
   function endTeach(message: string, reason = 'ended') {
     stopWaitPings();
     cancelRun(false);
+    clearPendingTeach();
     recordingStatusRef.current = '';
     setRecordingStatusState('');
     clipboardTokenRef.current++;
@@ -524,7 +580,6 @@ export default function App() {
       bridge.overlayClear();
       bridge.teachClose();
     }
-    setPendingTeach(null);
     setTeachStage('idle');
     setDraft(emptyDraft());
     setWaitCaption('');
@@ -539,41 +594,91 @@ export default function App() {
 
   function handleStop() {
     const wasBusy = busyRef.current;
-    const hadPending = !!pendingTeachRef.current;
+    const hadPending = !!pendingTeachRef.current || !!pendingTeachAnswerRef.current;
     const stage = teachStageRef.current;
     if (stage !== 'idle') {
       cancelTeach('Teaching stopped.');
       return;
     }
-    setPendingTeach(null);
+    clearPendingTeach();
     cancelRun();
     respond(wasBusy || hadPending ? 'Stopped.' : 'Nothing to stop.');
   }
 
   /* ---------------- Screen steps ---------------- */
 
-  async function runScreen(action: ScreenAction, query: string, dead: () => boolean, quick = false): Promise<ScreenResult> {
+  async function readScreenInputs(
+    b: ParachuteBridge,
+    words: boolean,
+    wantUia: boolean,
+  ): Promise<{ res: ReaderResult; uia: UiaResult | null }> {
+    const [res, uia] = await Promise.all([
+      b.readerRead({ words }).catch(
+        (err: unknown) =>
+          ({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          }) as ReaderResult,
+      ),
+      wantUia && typeof b.readerUia === 'function' ? b.readerUia().catch(() => null) : Promise.resolve(null),
+    ]);
+    return { res, uia };
+  }
+
+  async function runScreen(
+    action: ScreenAction,
+    query: string,
+    dead: () => boolean,
+    quick = false,
+    opts?: { timeoutMs?: number; holdMs?: number; optional?: boolean },
+  ): Promise<ScreenResult> {
     const b = bridge;
     if (!b) return { reply: 'Screen reading needs the Parachute Windows app.' };
-    const targetAction = action === 'click' || action === 'doubleclick' || action === 'rightclick' || action === 'locate' || action === 'verify';
+    const targetAction =
+      action === 'click' ||
+      action === 'doubleclick' ||
+      action === 'rightclick' ||
+      action === 'locate' ||
+      action === 'verify' ||
+      action === 'circle';
     const verifyLines = action === 'describe' || action === 'text' || action === 'mark';
     const needWords = targetAction || verifyLines;
     setCaption(stepLabel({ kind: 'screen', action, query }));
-    const first = await b.readerRead({ words: needWords });
+    let inputs = await readScreenInputs(b, needWords, targetAction);
     if (dead()) return { reply: '' };
-    let res = first;
-    let match = res.ok && targetAction ? matchReaderWordsDetailed(res.lines || [], query) : null;
-    if (targetAction && res.ok && (!match || !match.hit)) {
-      // One more try in case the screen was still changing or OCR missed a word.
-      await sleep(320);
-      if (dead()) return { reply: '' };
-      res = await b.readerRead({ words: true });
-      if (dead()) return { reply: '' };
-      if (res.ok) match = matchReaderWordsDetailed(res.lines || [], query);
+    let res = inputs.res;
+    let uia = inputs.uia;
+    const pickTarget = () =>
+      targetAction ? chooseTarget(query, res.lines || [], uia?.ok ? uia.elements || [] : [], action as TargetActionKind) : null;
+    let choice = pickTarget();
+    if (targetAction && (!choice || !choice.hit)) {
+      if (action === 'circle') {
+        // Search results can take a moment to load. Poll OCR and accessibility until a match appears.
+        const deadline = Date.now() + Math.max(1500, Math.min(20000, opts?.timeoutMs ?? 8000));
+        setCaption(`Waiting for ${query} results`);
+        await sleep(900);
+        while (!dead() && Date.now() < deadline && (!choice || !choice.hit)) {
+          inputs = await readScreenInputs(b, true, true);
+          if (dead()) return { reply: '' };
+          res = inputs.res;
+          uia = inputs.uia;
+          choice = pickTarget();
+          if (choice && choice.hit) break;
+          await sleep(550);
+        }
+      } else {
+        // One more try in case the screen was still changing or OCR or accessibility missed a word.
+        await sleep(320);
+        if (dead()) return { reply: '' };
+        inputs = await readScreenInputs(b, true, true);
+        if (dead()) return { reply: '' };
+        res = inputs.res;
+        uia = inputs.uia;
+        choice = pickTarget();
+      }
     }
-    const hit: ReaderHit | null = match?.hit ?? null;
-    const primaryConf = match?.confidence ?? 0;
-    let conf = primaryConf;
+    const hit: ReaderHit | null = choice?.hit ?? null;
+    let conf = choice?.confidence ?? 0;
     let check: OcrCheck | null = null;
     let verifyRes: ReaderVerifyResult | null = null;
     let screenRead: VerifiedLinesResult | null = null;
@@ -594,17 +699,26 @@ export default function App() {
       if (dead()) return { reply: '' };
       conf = screenRead.confidence;
     }
-    if (targetAction && res.ok && hit) {
+    // Accessibility-only matches (for example an exact control or a result link chosen
+    // over a different OCR word) use the accessibility check, not OCR on another box.
+    if (targetAction && res.ok && hit && choice?.ocrHit && choice.source !== 'uia') {
       setCaption(`${stepLabel({ kind: 'screen', action, query })} · OCR check`);
-      const outcome = await checkOcrTarget(b.readerVerify, hit, hit.text, query, primaryConf);
+      const outcome = await checkOcrTarget(b.readerVerify, choice.ocrHit, choice.ocrHit.text, query, Math.max(choice.ocr.confidence, choice.confidence));
       if (dead()) return { reply: '' };
       check = outcome.check;
       verifyRes = outcome.verify;
       conf = check.confidence;
+      if (choice.source === 'both' && check.status === 'confirmed') {
+        conf = Math.min(1, Math.max(check.confidence, choice.confidence));
+      }
     }
     const totalMs = (res.ms ?? 0) + (verifyRes?.ms ?? 0) + (screenRead?.verifyMs ?? 0);
+    const uiaUsed = !!choice && (choice.source === 'uia' || choice.source === 'both');
+    const uiaOnly = !!choice && choice.source === 'uia';
+    const checkStatus = targetAction ? (check?.status ?? (uiaOnly ? 'accessibility' : 'not run')) : verifyLines ? screenRead?.status ?? 'not run' : 'not run';
+    const agreement = check?.agreement ?? (uiaOnly ? choice?.confidence ?? 0 : screenRead?.agreement ?? 0);
     const checkNote = targetAction
-      ? ` verifyMs=${verifyRes?.ms ?? 0} check=${check?.status ?? 'not run'} agreement=${(check?.agreement ?? 0).toFixed(2)}`
+      ? ` verifyMs=${uiaOnly ? uia?.ms ?? 0 : verifyRes?.ms ?? 0} check=${checkStatus} agreement=${agreement.toFixed(2)}${uiaUsed ? ` uia=1 role=${choice?.role ?? 'control'} source=${choice?.source}` : ''}`
       : verifyLines
         ? ` verifyMs=${screenRead?.verifyMs ?? 0} check=${screenRead?.status ?? 'not run'} agreement=${(screenRead?.agreement ?? 0).toFixed(2)} confirmed=${screenRead?.confirmed ?? 0} unconfirmed=${screenRead?.unconfirmed ?? 0}`
         : '';
@@ -615,14 +729,15 @@ export default function App() {
       : screenRead && screenRead.unconfirmed > 0
         ? ` ocrCheck=${clip(screenRead.reason, 120)}`
         : '';
-    const logReason = targetAction ? (match?.reason ?? 'n/a') : verifyLines ? (screenRead?.reason ?? 'n/a') : (match?.reason ?? 'n/a');
+    const logReason = targetAction ? (choice?.reason ?? 'n/a') : verifyLines ? (screenRead?.reason ?? 'n/a') : 'n/a';
+    const boxNote = action === 'circle' && hit ? ` box=${Math.round(hit.x)},${Math.round(hit.y)},${Math.round(hit.w)},${Math.round(hit.h)}` : '';
     console.log(
-      `[screen] ${action}${query ? ` "${query}"` : ''} ${res.ok ? 'ok' : 'fail'} ms=${totalMs} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0}${checkNote} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${logReason}${checkDetail}`,
+      `[screen] ${action}${query ? ` "${query}"` : ''} ${res.ok ? 'ok' : 'fail'} ms=${totalMs} cap=${res.captureMs ?? 0} ocr=${res.ocrMs ?? 0}${checkNote} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE} reason=${logReason}${checkDetail}${boxNote}`,
     );
     b.log(
-      `screen ${action}${query ? ` "${clip(query, 40)}"` : ''} ok=${res.ok} ms=${totalMs} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE}${checkNote} reason=${clip(logReason, 120)}${checkDetail}`,
+      `screen ${action}${query ? ` "${clip(query, 40)}"` : ''} ok=${res.ok} ms=${totalMs} confidence=${conf.toFixed(2)} threshold=${TARGET_CONFIDENCE}${checkNote} reason=${clip(logReason, 120)}${checkDetail}${boxNote}`,
     );
-    if (!res.ok) return { reply: `I could not read the screen: ${res.error ?? 'the screen reader failed'}.` };
+    if (!res.ok && !hit) return { reply: `I could not read the screen: ${res.error ?? 'the screen reader failed'}.` };
     if (targetAction && hit && check && check.status !== 'confirmed') {
       const reason = `${action} "${clip(query, 40)}" OCR check failed: ${check.reason}`;
       console.log('[confidence] ' + reason);
@@ -737,17 +852,28 @@ export default function App() {
 
     if (action === 'verify') {
       if (!hit) {
-        const reason = `verify "${clip(query, 40)}" failed: ${match?.reason ?? 'not found'} (confidence ${conf.toFixed(2)} < ${TARGET_CONFIDENCE})`;
+        const reason = `verify "${clip(query, 40)}" failed: ${choice?.reason ?? 'not found'} (confidence ${conf.toFixed(2)} < ${TARGET_CONFIDENCE})`;
         console.log('[confidence] ' + reason);
         return { reply: TASK_FAILED_REPLY, failed: true, confidence: conf, reason };
       }
-      const text = `Verified "${clip(hit.text, 40)}" on screen (read in ${secs} s, confidence ${conf.toFixed(2)}, OCR double-checked).`;
+      const viaNote = uiaOnly
+        ? `accessibility ${choice?.role ?? 'control'} match, confidence ${conf.toFixed(2)}`
+        : `read in ${secs} s, confidence ${conf.toFixed(2)}, OCR double-checked${choice?.source === 'both' ? ', accessibility matched' : ''}`;
+      const text = `Verified "${clip(hit.text, 40)}" on screen (${viaNote}).`;
       console.log('[screen] reply:', text);
       return { reply: text, confidence: conf };
     }
 
     if (!hit) {
-      const reason = `${action} "${clip(query, 40)}" failed: ${match?.reason ?? 'not found'} (confidence ${conf.toFixed(2)} < ${TARGET_CONFIDENCE})`;
+      if (action === 'circle') {
+        const text = `I could not find "${clip(query, 40)}" on screen to circle.`;
+        console.log('[screen] reply:', text);
+        return { reply: text, confidence: conf };
+      }
+      if (opts?.optional) {
+        return { reply: '', missing: true, confidence: conf, reason: choice?.reason ?? 'not found' };
+      }
+      const reason = `${action} "${clip(query, 40)}" failed: ${choice?.reason ?? 'not found'} (confidence ${conf.toFixed(2)} < ${TARGET_CONFIDENCE})`;
       console.log('[confidence] ' + reason);
       return { reply: TASK_FAILED_REPLY, failed: true, confidence: conf, reason };
     }
@@ -760,13 +886,46 @@ export default function App() {
     const oh = toDip(hit.h);
     const shown = clip(hit.text, 40);
 
+    if (action === 'circle') {
+      lastTargetRef.current = { kind: 'hit', text: hit.text };
+      const wideShown = clip(hit.text, 70);
+      setCaption(`Circling "${wideShown}"`);
+      b.overlayDraw([
+        { id: uid('sc'), shape: 'circle', x: ox, y: oy, w: ow, h: oh, tone: 'accent' },
+        { id: uid('scl'), shape: 'label', x: ox + ow / 2, y: oy - 2, text: wideShown, tone: 'accent' },
+      ]);
+      const viaText =
+        choice?.source === 'both'
+          ? 'OCR and accessibility agree'
+          : choice?.source === 'uia'
+            ? `accessibility ${choice.role ?? 'control'} match`
+            : 'OCR checked';
+      const text = `Circled "${wideShown}" in the search results (${viaText}).`;
+      console.log(`[confidence] circle "${wideShown}" ok confidence=${conf.toFixed(2)} source=${choice?.source ?? 'ocr'} candidates=${choice?.candidates ?? 1}`);
+      console.log('[screen] reply:', text);
+      const hold = Math.max(500, Math.min(15000, opts?.holdMs ?? 5000));
+      await sleep(hold);
+      if (dead()) {
+        b.overlayClear();
+        b.overlayHide();
+        return { reply: '' };
+      }
+      b.overlayClear();
+      b.overlayHide();
+      return { reply: text, confidence: conf };
+    }
+
     if (action === 'locate') {
       lastTargetRef.current = { kind: 'hit', text: hit.text };
+      const wideShown = clip(hit.text, 60);
       b.overlayDraw([
         { id: uid('sf'), shape: 'circle', x: ox, y: oy, w: ow, h: oh, tone: 'accent' },
         { id: uid('sfl'), shape: 'label', x: ox + ow / 2, y: oy - 2, text: shown, tone: 'accent' },
       ]);
-      const text = `Found "${shown}" at about ${cx}, ${cy} (read in ${secs} s, OCR double-checked). Say "click it", "double click it" or "right click it".`;
+      const viaNote = uiaOnly
+        ? `accessibility ${choice?.role ?? 'control'} match, confidence ${conf.toFixed(2)}`
+        : `read in ${secs} s, OCR double-checked${choice?.source === 'both' ? ', accessibility matched' : ''}, confidence ${conf.toFixed(2)}`;
+      const text = `Found "${wideShown}" at about ${cx}, ${cy} (${viaNote}). Say "click it", "double click it" or "right click it".`;
       console.log('[screen] reply:', text);
       if (!quick) {
         await sleep(2200);
@@ -805,8 +964,13 @@ export default function App() {
     }
     lastTargetRef.current = { kind: 'hit', text: hit.text };
     const verb = action === 'doubleclick' ? 'Double-clicked' : action === 'rightclick' ? 'Right-clicked' : 'Clicked';
-    const text = `${verb} "${shown}" at ${cx}, ${cy} (read in ${secs} s, OCR double-checked).`;
-    console.log(`[confidence] ${action} "${shown}" ok confidence=${conf.toFixed(2)} candidates=${match?.candidates ?? 1}`);
+    const viaNote = uiaOnly
+      ? `accessibility ${choice?.role ?? 'control'} match, confidence ${conf.toFixed(2)}`
+      : `read in ${secs} s, OCR double-checked${choice?.source === 'both' ? ', accessibility matched' : ''}, confidence ${conf.toFixed(2)}`;
+    const text = `${verb} "${shown}" at ${cx}, ${cy} (${viaNote}).`;
+    console.log(
+      `[confidence] ${action} "${shown}" ok confidence=${conf.toFixed(2)} source=${choice?.source ?? 'ocr'} role=${choice?.role ?? 'text'} candidates=${choice?.candidates ?? 1}`,
+    );
     console.log('[screen] reply:', text);
     return { reply: text, confidence: conf };
   }
@@ -855,8 +1019,42 @@ export default function App() {
         return { reply: r.reply, failed: r.failed, confidence: r.confidence, reason: r.reason };
       }
       case 'screen': {
-        const r = await runScreen(step.action, step.query ?? '', dead, step.quick === true);
+        const r = await runScreen(step.action, step.query ?? '', dead, step.quick === true, {
+          timeoutMs: step.timeoutMs,
+          holdMs: step.holdMs,
+        });
         return { reply: r.reply, failed: r.failed, confidence: r.confidence, reason: r.reason };
+      }
+      case 'smartClick': {
+        if (!bridge) return { reply: 'This needs the Parachute Windows app.' };
+        const action: ScreenAction = step.double ? 'doubleclick' : step.button === 'right' ? 'rightclick' : 'click';
+        const r = await runScreen(action, step.query, dead, false, { optional: true });
+        if (dead()) return {};
+        if (r.missing) {
+          if (step.fallbackLaunch) {
+            setCaption(`Opening ${step.fallbackLabel || step.fallbackLaunch}`);
+            const launched = await bridge.input({ op: 'launch', target: step.fallbackLaunch });
+            if (dead()) return {};
+            if (launched.ok) {
+              bridge.log(`smart click "${clip(step.query, 40)}" was not on screen; opened ${clip(step.fallbackLabel || step.fallbackLaunch, 60)}`);
+              return { reply: `Opened ${step.fallbackLabel || step.fallbackLaunch}.`, stop: true, confidence: 0.9 };
+            }
+            return {
+              reply: TASK_FAILED_REPLY,
+              failed: true,
+              confidence: 0.4,
+              reason: `"${clip(step.query, 40)}" was not found on screen and opening ${clip(step.fallbackLaunch, 40)} failed: ${clip(launched.error ?? 'launch failed', 80)}`,
+            };
+          }
+          return {
+            reply: TASK_FAILED_REPLY,
+            failed: true,
+            confidence: r.confidence ?? 0.4,
+            reason: `screen label "${clip(step.query, 40)}" was not found with OCR or accessibility (confidence ${(r.confidence ?? 0).toFixed(2)} < ${TARGET_CONFIDENCE})`,
+          };
+        }
+        if (r.failed) return { reply: r.reply, failed: true, confidence: r.confidence, reason: r.reason };
+        return { reply: r.reply, stop: true, confidence: r.confidence };
       }
       case 'native': {
         if (!bridge) return { reply: 'This needs the Parachute Windows app.' };
@@ -900,7 +1098,7 @@ export default function App() {
         bridge.overlayCancelPick();
       }
     }
-    setPendingTeach(null);
+    clearPendingTeach();
     const decision = planCommand(text, { skills: skillsRef.current });
     const plan = decision.plan;
     if (!plan || plan.confidence < COMMAND_CONFIDENCE) {
@@ -1121,7 +1319,7 @@ export default function App() {
     }
     const d = makeDraft(trigger, skillsRef.current);
     setDraft(d);
-    setPendingTeach(null);
+    clearPendingTeach();
     setWaitCaption('Opening Freebuff in your browser…');
     waitRef.current = { elapsedMs: 0, checks: 0, evidence: null, downloading: false, error: null, nextCheckMs: 0 };
     setWaitInfo(waitRef.current);
@@ -1197,7 +1395,10 @@ export default function App() {
     void (async () => {
       let step: SkillStep = { op: 'clickPoint', x, y, button: 'left' };
       try {
-        const res = await b.readerRead({ words: true });
+        const [res, uia] = await Promise.all([
+          b.readerRead({ words: true }),
+          typeof b.readerUia === 'function' ? b.readerUia().catch(() => null) : Promise.resolve(null),
+        ]);
         if (teachStageRef.current !== 'recording') return;
         if (res.ok) {
           const w = wordAtPoint(res.lines || [], x, y, 26);
@@ -1223,6 +1424,14 @@ export default function App() {
           }
         } else {
           console.log(`[teach] click ${x},${y} OCR failed: ${res.error || 'unknown'}; saved as clickPoint`);
+        }
+        if (step.op === 'clickPoint' && uia && uia.ok && uia.elements && uia.elements.length) {
+          const scale = scaleRef.current || 1;
+          const el = uiaElementAtPoint(uia.elements, Math.round(x * scale), Math.round(y * scale));
+          if (el && el.name && el.name.trim()) {
+            step = { op: 'clickText', text: el.name.trim().slice(0, 120), button: 'left' };
+            console.log(`[teach] click ${x},${y} labelled "${el.name.trim()}" (accessibility ${el.role})`);
+          }
         }
       } catch (err) {
         console.log('[teach] click OCR error:', err instanceof Error ? err.message : String(err));
@@ -1544,14 +1753,93 @@ export default function App() {
   function acceptPendingTeach() {
     const p = pendingTeachRef.current;
     if (!p) return;
-    setPendingTeach(null);
+    clearPendingTeach();
     void startTeach(p.trigger, 'confidence failure');
   }
 
   function declinePendingTeach() {
     if (!pendingTeachRef.current) return;
-    setPendingTeach(null);
+    clearPendingTeach();
     respond('Okay. Say a command when you are ready.');
+  }
+
+  async function gatherTranscriptContext(): Promise<TranscriptContext> {
+    const b = bridge;
+    const ctx: TranscriptContext = {};
+    if (b) {
+      const [read, uia] = await Promise.all([
+        b.readerRead({ words: true }).catch(() => null),
+        typeof b.readerUia === 'function' ? b.readerUia().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (uia && uia.ok && uia.elements && uia.elements.length) {
+        ctx.accessibleNames = uia.elements.map((e) => e.name).filter(Boolean);
+      }
+      if (read && read.ok) {
+        ctx.ocrLines = (read.lines || []).map((l) => l.text || '').filter(Boolean);
+        ctx.ocrWords = (read.lines || []).flatMap((l) => (l.words || []).map((w) => w.text || '')).filter(Boolean);
+      }
+    }
+    const skillPhrases = skillsRef.current.flatMap((s) => [s.name, ...s.phrases]);
+    if (skillPhrases.length) ctx.skillPhrases = skillPhrases;
+    return ctx;
+  }
+
+  function handledOutsidePlanner(text: string): boolean {
+    const n = normText(text);
+    return (
+      isStopPhrase(text) ||
+      isChatterPhrase(text) ||
+      isQuitPhrase(text) ||
+      isPauseListenPhrase(text) ||
+      isResumeListenPhrase(text) ||
+      !!parseTeachRequest(text) ||
+      isListSkillsPhrase(text) ||
+      isImportSkillPhrase(text) ||
+      n === 'open skill folder' ||
+      n === 'show skill folder'
+    );
+  }
+
+  // Repair speech text. Known command homophones are fixed first. If the phrase still
+  // needs a screen label (or did not parse), compare its words with visible OCR and
+  // accessible names so a misheard target becomes the real label on screen.
+  async function repairSpokenText(raw: string): Promise<string> {
+    const first = correctTranscript(raw);
+    let text = first.text;
+    const fixes = [...first.fixes];
+    if (
+      bridge &&
+      !handledOutsidePlanner(text) &&
+      !isAgreementPhrase(text) &&
+      !pendingTeachRef.current &&
+      !pendingTeachAnswerRef.current
+    ) {
+      const decision = planCommand(text, { skills: skillsRef.current });
+      const needsContext =
+        !decision.plan ||
+        decision.plan.steps.some(
+          (st) =>
+            st.kind === 'smartClick' ||
+            (st.kind === 'screen' &&
+              (st.action === 'click' || st.action === 'doubleclick' || st.action === 'rightclick' || st.action === 'locate' || st.action === 'circle')),
+        );
+      if (needsContext) {
+        try {
+          const ctx = await gatherTranscriptContext();
+          const second = correctTranscript(text, ctx);
+          if (second.changed) {
+            text = second.text;
+            fixes.push(...second.fixes);
+          }
+        } catch (_err) {
+          /* Keep the command-word repair if screen context cannot be read. */
+        }
+      }
+    }
+    if (fixes.length && text !== raw.trim()) {
+      bridge?.log(`voice fixed "${clip(raw, 100)}" -> "${clip(text, 100)}" (${clip(Array.from(new Set(fixes)).join(', '), 80)})`);
+    }
+    return text;
   }
 
   /* ---------------- Heard phrases ---------------- */
@@ -1586,33 +1874,44 @@ export default function App() {
     }
 
     // After a low-confidence failure Parachute waits for an answer: agreement starts teach mode.
-    // A clear new command runs as usual. Any other answer drops the offer and waits for a command.
-    if (pendingTeachRef.current) {
-      const pending = pendingTeachRef.current;
+    // When the user starts talking the offer hides at once (self-heal). The next words still
+    // count as the answer: "yes" opens teach mode; any other clear command runs as usual.
+    const chatter = isChatterPhrase(text);
+    const pendingOffer = pendingTeachRef.current || pendingTeachAnswerRef.current;
+    if (pendingOffer) {
+      const wasVisible = !!pendingTeachRef.current;
+      clearPendingTeach();
       if (isAgreementPhrase(text)) {
-        setPendingTeach(null);
-        void startTeach(pending.trigger, 'confidence failure');
+        void startTeach(pendingOffer.trigger, 'confidence failure');
         return;
       }
-      setPendingTeach(null);
-      const next = planCommand(text, { skills: skillsRef.current });
-      const normNext = normText(text);
-      const isKnownCommand =
-        (!!next.plan && next.plan.confidence >= COMMAND_CONFIDENCE) ||
-        !!parseTeachRequest(text) ||
-        isListSkillsPhrase(text) ||
-        isImportSkillPhrase(text) ||
-        normNext === 'open skill folder' ||
-        normNext === 'show skill folder';
-      if (!isKnownCommand) {
+      const normAnswer = normText(text);
+      const declined = /^(?:no|nope|nah|not now|later|never ?mind|dont|don't|no thanks|no thank you|not really|skip|skip it)$/.test(normAnswer);
+      if (declined) {
         respond('Okay. Say a command when you are ready.');
         return;
+      }
+      if (chatter) return;
+      if (wasVisible) {
+        const next = planCommand(text, { skills: skillsRef.current });
+        const isKnownCommand =
+          (!!next.plan && next.plan.confidence >= COMMAND_CONFIDENCE) ||
+          !!parseTeachRequest(text) ||
+          isListSkillsPhrase(text) ||
+          isImportSkillPhrase(text) ||
+          normAnswer === 'open skill folder' ||
+          normAnswer === 'show skill folder';
+        if (!isKnownCommand) {
+          respond('Okay. Say a command when you are ready.');
+          return;
+        }
       }
       // Fall through so the new command runs.
     }
 
     const stage = teachStageRef.current;
     const norm = normText(text);
+    if (stage === 'idle' && chatter) return;
     if (stage !== 'idle') {
       if (isStopWorkflowPhrase(text)) {
         cancelTeach('Teaching stopped.');
@@ -1759,7 +2058,7 @@ export default function App() {
     };
   }, []);
 
-  /* Microphone capture and local Whisper transcription. Tests keep the real microphone off. */
+  /* Microphone capture and local Parakeet transcription. Tests keep the real microphone off. */
   useEffect(() => {
     const b = bridge;
     if (!b || b.selftest || b.readertest) return;
@@ -1808,7 +2107,8 @@ export default function App() {
           b.log('voice mic pick fallback: saved microphone unavailable, using automatic for this session');
         },
         onPhase: (phase) => {
-          if (active) setVoicePhase(phase);
+          if (!active) return;
+          handleVoicePhase(phase);
         },
         onLevel: (level) => {
           if (active) setMicLevel(level);
@@ -1823,18 +2123,20 @@ export default function App() {
           }
           if (!active) return;
           if (!res.ok) {
-            const message = res.error || 'Whisper could not transcribe. Click Retry.';
+            const message = res.error || 'Parakeet could not transcribe. Click Retry.';
             b.log(`voice transcribe failed: ${clip(message, 140)}`);
             setVoiceError(message);
             return;
           }
-          // Whisper answered, so clear any error left by an earlier failed attempt.
+          // The speech server answered, so clear any error left by an earlier failed attempt.
           setVoiceError(null);
-          const text = cleanTranscript(res.text || '');
-          if (!text || isLikelyWhisperNoise(text, durationMs)) return;
+          const heardRaw = cleanTranscript(res.text || '');
+          if (!heardRaw || isLikelySpeechNoise(heardRaw, durationMs)) return;
           const elapsed = Math.round(performance.now() - started);
-          b.log(`voice heard "${clip(text, 140)}" (${elapsed} ms)`);
-          handleSpeechRef.current(text);
+          b.log(`voice heard "${clip(heardRaw, 140)}" (${elapsed} ms)`);
+          const fixedText = await repairSpokenText(heardRaw);
+          if (!active) return;
+          handleSpeechRef.current(fixedText);
         },
         onError: (message) => {
           if (!active) return;
@@ -1867,6 +2169,7 @@ export default function App() {
     return () => {
       disposed = true;
       startVoiceRef.current = null;
+      clearPendingTeachAnswerTimerOnly();
       stop();
     };
   }, []);
@@ -1941,7 +2244,12 @@ export default function App() {
           bridge: b,
           run: (text) => runPlanRef.current(text),
           speech: (text, confidence) => handleSpeechRef.current(text, confidence),
+          voice: async (text) => {
+            const fixed = await repairSpokenText(String(text || ''));
+            handleSpeechRef.current(fixed);
+          },
           state: () => testStateRef.current(),
+          voiceStart: () => handleVoicePhase('hearing'),
         });
       },
       (err: unknown) => {
@@ -2004,7 +2312,7 @@ export default function App() {
     } else if (voicePhase === 'transcribing') {
       phase = 'working';
       statusText = 'Transcribing…';
-      subText = 'Whisper is turning your speech into text.';
+      subText = 'Parakeet is turning your speech into text.';
     } else if (voicePhase === 'hearing') {
       phase = 'listening';
       statusText = 'Hearing you…';
@@ -2012,7 +2320,7 @@ export default function App() {
     } else {
       phase = 'listening';
       statusText = 'Listening…';
-      subText = micLabel ? `Whisper · ${clip(micLabel, 64)}` : 'Say a command. Say "stop" to cancel.';
+      subText = micLabel ? `Parakeet · ${clip(micLabel, 64)}` : 'Say a command. Say "stop" to cancel.';
     }
   } else {
     phase = 'starting';
@@ -2112,7 +2420,7 @@ export default function App() {
               className="pa-mic-meter"
               data-pa="popup.mic"
               data-active={voicePhase === 'hearing' ? 'true' : 'false'}
-              title={`Microphone: ${micLabel || 'default'} · Whisper local`}
+              title={`Microphone: ${micLabel || 'default'} · Parakeet local`}
               aria-hidden="true"
             >
               {[0.4, 0.7, 1, 0.55].map((factor, i) => (

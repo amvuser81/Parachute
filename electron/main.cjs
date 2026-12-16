@@ -19,9 +19,9 @@ const LOG_DIR = path.join(app.getPath('userData'), 'logs');
 const LOG_PATH = path.join(LOG_DIR, 'parachute.log');
 const MIC_PREF_PATH = path.join(app.getPath('userData'), 'mic.json');
 const ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
-const WHISPER_DIR = app.isPackaged ? path.join(process.resourcesPath, 'whisper') : path.join(__dirname, '..', 'whisper');
-const WHISPER_SERVER = path.join(WHISPER_DIR, 'whisper-server.exe');
-const WHISPER_MODEL = path.join(WHISPER_DIR, 'ggml-tiny.en-q5_1.bin');
+const PARAKEET_DIR = app.isPackaged ? path.join(process.resourcesPath, 'parakeet') : path.join(__dirname, '..', 'parakeet');
+const PARAKEET_SERVER = path.join(PARAKEET_DIR, 'parakeet-server.exe');
+const PARAKEET_MODEL = path.join(PARAKEET_DIR, 'tdt-0.6b-v3-q8_0.gguf');
 const MAX_WAV_BYTES = 4 * 1024 * 1024;
 const POPUP_W = 400;
 const POPUP_H = 216;
@@ -555,7 +555,10 @@ function freebuffDownloadInfo() {
   return { downloading, downloaded, error: null };
 }
 
-ipcMain.handle('freebuff:open', () => openExternalLogged(FREEBUFF_REF_URL));
+ipcMain.handle('freebuff:open', () => {
+  if (testHooks && typeof testHooks.freebuffOpen === 'function') return testHooks.freebuffOpen();
+  return openExternalLogged(FREEBUFF_REF_URL);
+});
 
 ipcMain.handle('freebuff:probe', () => {
   freebuffProbeChecks++;
@@ -693,7 +696,15 @@ function startInput() {
   });
 }
 
-function sendInput(cmd) {
+async function sendInput(cmd) {
+  if (testHooks && typeof testHooks.interceptInput === 'function') {
+    try {
+      const hooked = await testHooks.interceptInput(cmd);
+      if (hooked) return hooked;
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Test input hook failed' };
+    }
+  }
   return new Promise((resolve) => {
     startInput();
     if (!inputProc || !inputProc.stdin.writable) {
@@ -712,7 +723,7 @@ function sendInput(cmd) {
   });
 }
 
-/* ---------------- Speech input (local Whisper server) ---------------- */
+/* ---------------- Speech input (local Parakeet server) ---------------- */
 
 let speechProc = null;
 let speechPort = null;
@@ -774,6 +785,47 @@ function waitForSpeechServer(port, proc, timeoutMs) {
   });
 }
 
+function silentWav(ms = 200) {
+  const rate = 16000;
+  const samples = Math.floor((rate * ms) / 1000);
+  const dataBytes = samples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataBytes, 40);
+  return buf;
+}
+
+// Load the model once at startup so a bad model fails early and the first command is fast.
+async function warmParakeet(port) {
+  const form = new FormData();
+  form.append('file', new Blob([silentWav()], { type: 'audio/wav' }), 'warmup.wav');
+  form.append('response_format', 'json');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/v1/audio/transcriptions`, {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function startSpeech() {
   if (testHooks && testHooks.skipSpeech) {
     speechState = 'ready';
@@ -789,10 +841,10 @@ async function startSpeech() {
 }
 
 async function doStartSpeech() {
-  if (!fs.existsSync(WHISPER_SERVER) || !fs.existsSync(WHISPER_MODEL)) {
+  if (!fs.existsSync(PARAKEET_SERVER) || !fs.existsSync(PARAKEET_MODEL)) {
     speechState = 'error';
-    speechError = 'The Whisper voice files are missing. Reinstall Parachute.';
-    paLog(`voice helper error: ${speechError} (dir=${WHISPER_DIR})`);
+    speechError = 'The Parakeet voice files are missing. Reinstall Parachute.';
+    paLog(`voice helper error: ${speechError} (dir=${PARAKEET_DIR})`);
     sendSpeechEvent({ type: 'error', message: speechError });
     return { ok: false, error: speechError };
   }
@@ -803,25 +855,20 @@ async function doStartSpeech() {
   const threads = Math.max(2, Math.min(4, os.cpus().length || 2));
   try {
     port = await freePort();
-    if (!port) throw new Error('No local port is free for Whisper.');
+    if (!port) throw new Error('No local port is free for Parakeet.');
     proc = spawn(
-      WHISPER_SERVER,
+      PARAKEET_SERVER,
       [
-        '-m', WHISPER_MODEL,
+        '--model', PARAKEET_MODEL,
         '--host', '127.0.0.1',
         '--port', String(port),
-        '-t', String(threads),
-        '-l', 'en',
-        '-nt',
-        '-bs', '1',
-        '-bo', '1',
-        '-sns',
+        '--threads', String(threads),
       ],
-      { cwd: WHISPER_DIR, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+      { cwd: PARAKEET_DIR, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     );
   } catch (err) {
     speechState = 'error';
-    speechError = err && err.message ? err.message : 'Whisper could not start.';
+    speechError = err && err.message ? err.message : 'Parakeet could not start.';
     paLog(`voice helper start failed: ${speechError}`);
     sendSpeechEvent({ type: 'error', message: speechError });
     return { ok: false, error: speechError };
@@ -847,7 +894,7 @@ async function doStartSpeech() {
     speechPort = null;
     if (isQuitting) return;
     speechState = 'error';
-    speechError = err && err.message ? err.message : 'Whisper failed.';
+    speechError = err && err.message ? err.message : 'Parakeet failed.';
     paLog(`voice helper failed: ${speechError}`);
     sendSpeechEvent({ type: 'error', message: speechError });
   });
@@ -858,7 +905,7 @@ async function doStartSpeech() {
     if (isQuitting) return;
     if (speechState !== 'error') {
       speechState = 'error';
-      speechError = 'Whisper stopped. Click Retry.';
+      speechError = 'Parakeet stopped. Click Retry.';
       const tail = speechLogLines.length ? ` (${speechLogLines[speechLogLines.length - 1]})` : '';
       paLog(`voice helper exited unexpectedly code=${code == null ? 'unknown' : code}${tail}`);
       sendSpeechEvent({ type: 'error', message: speechError });
@@ -877,16 +924,36 @@ async function doStartSpeech() {
       }
     }
     if (speechState === 'idle') return { ok: false, error: 'Voice stopped.' };
-    if (speechState === 'error') return { ok: false, error: speechError || 'Whisper could not start.' };
+    if (speechState === 'error') return { ok: false, error: speechError || 'Parakeet could not start.' };
     speechState = 'error';
-    speechError = 'Whisper did not start in time. Click Retry.';
-    paLog('voice helper error: Whisper startup timed out');
+    speechError = 'Parakeet did not start in time. Click Retry.';
+    paLog('voice helper error: Parakeet startup timed out');
     sendSpeechEvent({ type: 'error', message: speechError });
     return { ok: false, error: speechError };
   }
+  try {
+    await warmParakeet(port);
+  } catch (err) {
+    if (speechProc === proc) {
+      speechProc = null;
+      speechPort = null;
+      speechState = 'error';
+      const detail = err && err.message ? err.message : 'unknown error';
+      const tail = speechLogLines.length ? ` (${speechLogLines[speechLogLines.length - 1]})` : '';
+      speechError = 'Parakeet could not load the model. Click Retry.';
+      paLog(`voice helper error: Parakeet warm-up failed: ${detail}${tail}`);
+      sendSpeechEvent({ type: 'error', message: speechError });
+      try {
+        proc.kill();
+      } catch (_err) {
+        /* already gone */
+      }
+    }
+    return { ok: false, error: speechError || 'Parakeet could not load the model. Click Retry.' };
+  }
   speechState = 'ready';
   speechError = null;
-  paLog(`voice ready (whisper local, model=tiny.en-q5_1, threads=${threads})`);
+  paLog(`voice ready (parakeet local, model=parakeet-tdt-0.6b-v3-q8_0, threads=${threads})`);
   sendSpeechEvent({ type: 'ready' });
   return { ok: true };
 }
@@ -923,16 +990,15 @@ async function transcribeSpeech(wav) {
       const startedSpeech = await startSpeech();
       if (!startedSpeech.ok) return startedSpeech;
     }
-    if (!speechPort) return { ok: false, error: 'Whisper is not ready. Click Retry.' };
+    if (!speechPort) return { ok: false, error: 'Parakeet is not ready. Click Retry.' };
     const form = new FormData();
     form.append('file', new Blob([buffer], { type: 'audio/wav' }), 'command.wav');
     form.append('response_format', 'json');
-    form.append('temperature', '0');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45000);
     let response;
     try {
-      response = await fetch(`http://127.0.0.1:${speechPort}/inference`, {
+      response = await fetch(`http://127.0.0.1:${speechPort}/v1/audio/transcriptions`, {
         method: 'POST',
         body: form,
         signal: controller.signal,
@@ -940,15 +1006,15 @@ async function transcribeSpeech(wav) {
     } finally {
       clearTimeout(timer);
     }
-    if (!response.ok) throw new Error(`Whisper returned HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`Parakeet returned HTTP ${response.status}`);
     const data = await response.json();
     const raw = data && typeof data.text === 'string' ? data.text : '';
     const text = raw.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
     return { ok: true, text, ms: Date.now() - started };
   } catch (err) {
-    const message = err && err.message ? err.message : 'Whisper could not transcribe the command.';
+    const message = err && err.message ? err.message : 'Parakeet could not transcribe the command.';
     paLog(`voice transcribe failed: ${message}`);
-    return { ok: false, error: 'Whisper could not transcribe the command. Click Retry.' };
+    return { ok: false, error: 'Parakeet could not transcribe the command. Click Retry.' };
   }
 }
 
@@ -1082,6 +1148,7 @@ function startReader() {
   try {
     proc = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], {
       windowsHide: true,
+      env: Object.assign({}, process.env, { PA_OWN_PID: String(process.pid) }),
     });
   } catch (err) {
     const msg = err && err.message ? err.message : 'The screen reader could not start.';
@@ -1215,6 +1282,14 @@ function verifyScreen(rect) {
   }
   if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !teachOverlayActive) overlayWin.hide();
   return readerJob({ op: 'verify', exclude: popupExcludeRect(), rect: { x, y, w, h } }, 8000);
+}
+
+function readUia() {
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible() && !teachOverlayActive) overlayWin.hide();
+  return readerJob({ op: 'uia', exclude: popupExcludeRect() }, 12000).then((res) => {
+    if (res && res.ok) return res;
+    return { ok: false, error: (res && res.error) || 'Accessibility could not read the controls.', elements: [], ms: res && res.ms ? res.ms : 0 };
+  });
 }
 
 /* ---------------- Overlay window ---------------- */
@@ -1654,7 +1729,7 @@ ipcMain.handle('mic:set', (_event, pref) => writeMicPref(pref));
 ipcMain.handle('speech:start', () => startSpeech());
 ipcMain.handle('speech:stop', () => stopSpeech());
 ipcMain.handle('speech:status', () => ({ state: speechState, error: speechError }));
-ipcMain.handle('speech:transcribe', (_event, wav) => transcribeSpeech(wav));
+  ipcMain.handle('speech:transcribe', (_event, wav) => transcribeSpeech(wav));
 ipcMain.handle('speech:say', (_event, text) => speakText(text));
 
 ipcMain.handle('reader:status', () => readerStatus());
@@ -1664,6 +1739,17 @@ ipcMain.handle('reader:load', () => {
 });
 ipcMain.handle('reader:read', (_event, options) => readScreen(options));
 ipcMain.handle('reader:verify', (_event, rect) => verifyScreen(rect));
+ipcMain.handle('reader:uia', async () => {
+  if (testHooks && typeof testHooks.readerUia === 'function') {
+    try {
+      const hooked = await testHooks.readerUia(() => readUia());
+      if (hooked) return hooked;
+    } catch (_err) {
+      /* fall back to the real accessibility reader */
+    }
+  }
+  return readUia();
+});
 
 /* Teach window IPC */
 ipcMain.handle('teach:show', (_event, options) => showTeachWindow(options));

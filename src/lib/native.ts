@@ -140,6 +140,33 @@ export interface ReaderVerifyResult {
   height?: number;
 }
 
+/* ---------------- Accessibility tree (Windows UI Automation) ---------------- */
+
+export interface UiaElement {
+  name: string;
+  role: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  enabled?: boolean;
+  offscreen?: boolean;
+  automationId?: string;
+}
+
+export interface UiaWindowInfo {
+  title: string;
+  app: string;
+}
+
+export interface UiaResult {
+  ok: boolean;
+  error?: string;
+  ms?: number;
+  elements?: UiaElement[];
+  window?: UiaWindowInfo | null;
+}
+
 /* ---------------- Freebuff wait, skills and teach flow ---------------- */
 
 export interface FreebuffOpenResult {
@@ -255,6 +282,7 @@ export interface ParachuteBridge {
   readerLoad: () => Promise<ReaderStatus>;
   readerRead: (options?: { words?: boolean }) => Promise<ReaderResult>;
   readerVerify: (rect: ReaderRect) => Promise<ReaderVerifyResult>;
+  readerUia: () => Promise<UiaResult>;
   onReader: (cb: (status: ReaderStatus) => void) => () => void;
 
   // Teach Parachute new tasks with Freebuff

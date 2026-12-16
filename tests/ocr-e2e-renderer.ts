@@ -58,7 +58,9 @@ export interface OcrTestRendererApi {
   bridge: ParachuteBridge;
   run: (text: string) => Promise<string>;
   speech: (text: string, confidence?: number) => void;
+  voice?: (text: string) => Promise<void> | void;
   state: () => AppTestState;
+  voiceStart?: () => void;
 }
 
 interface Snapshot {
@@ -96,6 +98,8 @@ interface Snapshot {
 interface TestHook {
   command: (text: string) => Promise<Snapshot>;
   speech: (text: string, confidence?: number) => Snapshot;
+  heard: (text: string) => Promise<Snapshot>;
+  talkStart: () => Snapshot;
   state: () => Snapshot;
   verifyProbe: (query: string, dx?: number, dy?: number) => Promise<Record<string, unknown>>;
 }
@@ -161,6 +165,17 @@ export function installOcrTestHooks(api: OcrTestRendererApi): () => void {
     },
     speech: (text, confidence) => {
       api.speech(text, confidence);
+      return snapshot();
+    },
+    // Runs the same speech repair path as a real transcript, then handles the fixed text.
+    heard: async (text) => {
+      if (api.voice) await api.voice(text);
+      else api.speech(text);
+      await sleep(120);
+      return snapshot();
+    },
+    talkStart: () => {
+      api.voiceStart?.();
       return snapshot();
     },
     state: () => snapshot(),

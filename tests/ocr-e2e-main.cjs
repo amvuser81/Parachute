@@ -342,6 +342,148 @@ async function runReal(ctx, check, popup) {
   );
   await fixtureEval(ctx, 'window.__fixture.reset()');
 
+  /* Self-heal: starting to talk hides the teach offer, then the words are handled normally */
+  await fixtureEval(ctx, 'window.__fixture.armSwap("near", "Confirm Billing 4999")');
+  mark = logMark(ctx);
+  st = await command(popup, 'verify text Confirm Billing 4821');
+  await sleep(180);
+  check('self-heal: mismatch first shows the teach offer', !!st.pendingTeach && st.reply === FAIL_REPLY, st.reply);
+  await popupEval(popup, 'window.__paTest.talkStart(); true');
+  st = await popupState(popup);
+  check(
+    'self-heal: starting to talk clears the teach offer at once',
+    !st.pendingTeach && (!st.actions || st.actions.length === 0),
+    { pending: !!st.pendingTeach, actions: st.actions },
+  );
+  log = logSince(ctx, mark);
+  check(
+    'self-heal: starting to talk logs that the offer healed',
+    /teach: offer dismissed when user started talking \(self-heal\)/.test(log),
+    log.split('\n').filter((l) => l.includes('teach:')).slice(-2),
+  );
+  await popupEval(popup, 'window.__paTest.speech("show what you see"); true');
+  st = await waitFor(
+    'self-heal: new command runs after talking over the offer',
+    async () => {
+      const s = await popupState(popup);
+      return !s.busy && /Marked \d+ area/.test(s.reply || '') ? s : false;
+    },
+    8000,
+  );
+  log = logSince(ctx, mark);
+  check(
+    'self-heal: talking over the offer treats the next words as a new command',
+    /Marked \d+ area/.test(st.reply || '') && !st.pendingTeach,
+    st.reply,
+  );
+  check(
+    'self-heal: unrelated command runs its own plan and does not start teach mode',
+    /plan start .*phrase="show what you see"/.test(log) &&
+      !/teach: start /.test(log) &&
+      st.teachStage === 'idle' &&
+      (!st.actions || st.actions.length === 0),
+    {
+      stage: st.teachStage,
+      actions: st.actions,
+      lines: log
+        .split('\n')
+        .filter((l) => l.includes('plan start') || l.includes('teach:'))
+        .slice(-4),
+    },
+  );
+  await fixtureEval(ctx, 'window.__fixture.reset()');
+  await fixtureEval(ctx, 'window.__fixture.armSwap("near", "Confirm Billing 4999")');
+  mark = logMark(ctx);
+  st = await command(popup, 'verify text Confirm Billing 4821');
+  await sleep(180);
+  check('self-heal: second mismatch shows the teach offer before no', !!st.pendingTeach && st.reply === FAIL_REPLY, st.reply);
+  await popupEval(popup, 'window.__paTest.talkStart(); true');
+  await popupEval(popup, 'window.__paTest.speech("no"); true');
+  st = await waitFor(
+    'self-heal: decline reply',
+    async () => {
+      const s = await popupState(popup);
+      return !s.busy && /Say a command when you are ready/.test(s.reply || '') ? s : false;
+    },
+    4000,
+  );
+  log = logSince(ctx, mark);
+  check(
+    'self-heal: a later no declines the hidden offer',
+    /Say a command when you are ready/.test(st.reply || '') && !st.pendingTeach,
+    st.reply,
+  );
+  check(
+    'self-heal: a later no logs the self-heal and starts no teach mode or action',
+    st.reply === 'Okay. Say a command when you are ready.' &&
+      st.teachStage === 'idle' &&
+      (!st.actions || st.actions.length === 0) &&
+      /teach: offer dismissed when user started talking \(self-heal\)/.test(log) &&
+      !/teach: start /.test(log) &&
+      !/plan start /.test(log.split('teach: offer dismissed when user started talking (self-heal)').slice(-1)[0] || ''),
+    {
+      reply: st.reply,
+      stage: st.teachStage,
+      actions: st.actions,
+      lines: log.split('\n').filter((l) => l.includes('teach:') || l.includes('plan start')).slice(-3),
+    },
+  );
+  await fixtureEval(ctx, 'window.__fixture.reset()');
+  await fixtureEval(ctx, 'window.__fixture.armSwap("near", "Confirm Billing 4999")');
+  mark = logMark(ctx);
+  st = await command(popup, 'verify text Confirm Billing 4821');
+  await sleep(180);
+  check('self-heal: third mismatch shows the teach offer before yes', !!st.pendingTeach && st.reply === FAIL_REPLY, st.reply);
+  await popupEval(popup, 'window.__paTest.talkStart(); true');
+  await popupEval(popup, 'window.__paTest.speech("yes"); true');
+  st = await waitFor(
+    'self-heal: hidden offer accepts yes',
+    async () => {
+      const s = await popupState(popup);
+      return s.teachStage === 'waiting' && !s.pendingTeach ? s : false;
+    },
+    6000,
+  );
+  log = logSince(ctx, mark);
+  check(
+    'self-heal: a later yes accepts the hidden offer and starts teach mode',
+    st.teachStage === 'waiting' &&
+      !st.pendingTeach &&
+      /teach: offer dismissed when user started talking \(self-heal\)/.test(log) &&
+      /teach: start source=confidence failure trigger=yes/.test(log),
+    log
+      .split('\n')
+      .filter((l) => l.includes('teach:'))
+      .slice(-4),
+  );
+  check(
+    'self-heal: a later yes opens the teach panel with Stop and wait status',
+    st.teachStage === 'waiting' &&
+      Array.isArray(st.actions) &&
+      st.actions.includes('teach.stop') &&
+      !!st.teach &&
+      !!st.teach.wait &&
+      !!st.teach.draft &&
+      /Confirm Billing 4821/i.test(String(st.teach.draft.trigger || '')),
+    {
+      stage: st.teachStage,
+      actions: st.actions,
+      hasWait: !!(st.teach && st.teach.wait),
+      draftTrigger: st.teach && st.teach.draft && st.teach.draft.trigger,
+      waitCaption: st.teach && st.teach.waitCaption,
+    },
+  );
+  await popupEval(popup, 'window.__paTest.speech("stop"); true');
+  await waitFor(
+    'self-heal: teach test stops cleanly',
+    async () => {
+      const s = await popupState(popup);
+      return s.teachStage === 'idle' ? s : false;
+    },
+    4000,
+  );
+  await fixtureEval(ctx, 'window.__fixture.reset()');
+
   /* Every target action fails closed to teach mode on a real second-pass mismatch */
   const targetActions = [
     ['find Confirm Billing 4821', 'locate'],

@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "npm run build:test && node tests/run-tests.mjs",
     "test:ocr": "npm run build:test && node tests/ocr-e2e.mjs",
+    "test:sites": "npm run build:test && node tests/real-sites-e2e.mjs",
     "dist": "npm run build && electron-builder --win nsis --x64",
     "dist:dir": "npm run build && electron-builder --win dir --x64"
   },
@@ -46,8 +47,8 @@
     ],
     "extraResources": [
       {
-        "from": "whisper",
-        "to": "whisper",
+        "from": "parakeet",
+        "to": "parakeet",
         "filter": [
           "**/*"
         ]

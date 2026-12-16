@@ -121,13 +121,13 @@ function runNodeTest(file, label) {
 console.log('[tests] ===== built-in self-test =====');
 const selftestOk = await runSelfTest();
 console.log(`[tests] self-test: ${selftestOk ? 'PASS' : 'FAIL'}`);
-console.log('\n[tests] ===== local Whisper transcription check =====');
-const whisperOk = await runNodeTest('whisper-e2e.mjs', 'Whisper e2e');
-console.log(`[tests] Whisper e2e: ${whisperOk ? 'PASS' : 'FAIL'}`);
+console.log('\n[tests] ===== local Parakeet transcription check =====');
+const parakeetOk = await runNodeTest('parakeet-e2e.mjs', 'Parakeet e2e');
+console.log(`[tests] Parakeet e2e: ${parakeetOk ? 'PASS' : 'FAIL'}`);
 console.log('\n[tests] ===== real-OCR end-to-end checks =====');
 const ocrOk = await runNodeTest('ocr-e2e.mjs', 'OCR e2e');
 console.log(`[tests] OCR e2e: ${ocrOk ? 'PASS' : 'FAIL'}`);
-if (!selftestOk || !whisperOk || !ocrOk) {
+if (!selftestOk || !parakeetOk || !ocrOk) {
   console.error('[tests] TESTS_FAIL');
   process.exit(1);
 }

@@ -31,23 +31,31 @@ There is also a development console output with the same lines, prefixed with `[
 | `teach stage: none -> idle` | Renderer connected and sent its first teach state. |
 | `screen reader ready in N ms` | Windows OCR started. Time is the warm-up. |
 | `screen reader error: ...` / `screen reader exited` | OCR helper failed or stopped. |
-| `voice helper error: ...` / `voice helper exited unexpectedly code=N` | The local Whisper server failed or stopped. Check `whisper/whisper-server.exe` in the project (or `resources\whisper` in the installed app) and the model files, or reinstall Parachute. |
-| `voice ready (whisper local, model=tiny.en-q5_1, threads=N)` | The bundled Whisper server loaded the model and is ready on its local loopback port. |
+| `voice helper error: ...` / `voice helper exited unexpectedly code=N` | The local Parakeet server failed or stopped. Check `parakeet/parakeet-server.exe` and `parakeet/tdt-0.6b-v3-q8_0.gguf` in the project (or `resources\parakeet` in the installed app), or reinstall Parachute. |
+| `voice ready (parakeet local, model=parakeet-tdt-0.6b-v3-q8_0, threads=N)` | The bundled Parakeet server is ready on its local loopback port. The model loads on the first transcription request. |
 | `[app] voice mic: <name>` | The popup opened this microphone. Use **Mic** in the popup to pick another input. Automatic skips virtual inputs such as Steam Streaming Microphone when a physical microphone exists. |
 | `[app] voice mic pick: <name>` / `[app] voice mic pick: automatic` | You chose a microphone from the popup picker, or switched back to Automatic. The choice is saved for the next launch. |
 | `[app] voice mic pick updated: <name>` | The saved microphone got a new Windows ID, so Parachute found it by name, opened it and saved the new ID. |
 | `[app] voice mic pick fallback: saved microphone unavailable, using automatic for this session` | The saved microphone could not open (unplugged or busy), so the popup used Automatic for this session and logged the microphone it opened. The saved choice stays in `%APPDATA%\Parachute\mic.json` and is tried again at the next launch. Choosing Automatic in the picker clears the saved choice. |
-| `[app] voice heard "<text>" (N ms)` | Whisper transcribed a spoken command and the popup sent it to the command planner. N is the local transcription time in milliseconds. |
+| `[app] voice heard "<text>" (N ms)` | Parakeet transcribed a spoken command. N is the local transcription time in milliseconds. The text then goes through self-repair before the planner sees it. |
+| `[app] voice fixed "<heard>" -> "<fixed>" (<fixes>)` | Speech self-repair changed the transcript. Fixes can be command homophones (`clique` to `click`, `quick on` to `click on`, `go too` to `go to`, `write click` to `right click`, `wicky` to `wiki`, `scrol down` to `scroll down`), site names (`you tube` to `youtube`, `git hub` to `github`, `youtub` after `go to` to `youtube`), or a close target/query word matched to an OCR/accessibility label or skill phrase (for example `projecks` to `Projects` in a click or a site search). Normal phrases such as `pull requests`, `readme`, `safe` or `search for amazing` are not rewritten. |
+| `[app] teach: offer dismissed when user started talking (self-heal)` | The user began speaking while the teach offer was visible, so the offer hid at once. The next transcript still counts as the answer: agreement starts teach mode; a clear command runs instead. |
+| `[app] smart click "<label>" was not on screen; opened <site>` | A short screen label was not found by OCR or accessibility, so the fallback launch ran (for example `click on wiki` opened Wikipedia). |
 | `[app] voice transcribe failed: ...` / `[app] voice capture error: ...` | Microphone capture or local transcription failed. The popup shows **Voice is not ready** and **Retry**. |
 | `[app] plan start source=built-in\|skill:<id> confidence=0.75..1.00 steps=N phrase="..."` | A task started, with the plan source, confidence and step count. |
 | `[app] task done: phrase="..." reply="..."` | Task finished and the reply that was shown. |
 | `[app] task blocked before start: confidence 0.00 < 0.75 (no command pattern matched)` | Phrase confidence was too low. Parachute showed the failure reply and teach offer. |
 | `[app] task stopped mid-run: confidence 0.40 (click "zebra" failed: ... (confidence 0.40 < 0.8))` | A screen target or verify step was below the target threshold. Parachute showed the failure reply and teach offer. |
-| `[app] screen click "Save" ok=true ms=558 confidence=1.00 threshold=0.8 verifyMs=42 check=confirmed agreement=1.00 reason=exact label match` | OCR result for one screen step: action, query, total read time, confidence, threshold, second-pass time, check result and match reason. |
+| `[app] screen click "Save" ok=true ms=558 confidence=1.00 threshold=0.8 verifyMs=42 check=confirmed agreement=1.00 reason=exact label match` | OCR result for one screen step: action, query, total OCR time, confidence, threshold, second-pass time, check result and match reason. When accessibility helped, the line also has `uia=1 role=<role> source=both|uia`. |
+| `[app] screen click "projects" ok=true ms=283 confidence=1.00 threshold=0.8 verifyMs=848 check=accessibility agreement=1.00 uia=1 role=link source=uia reason=accessibility link match (exact label)` | The target came from Windows UI Automation (here a GitHub link) without an overlapping OCR hit. `check=accessibility` confirms the accessible control; OCR was not used as the veto for a different box. |
+| `[app] screen click "taxonomy" ... check=confirmed agreement=0.96 uia=1 role=link source=both ...` | OCR and accessibility pointed at the same control. The accessible control box is used, and OCR still verifies the label on a second pass. |
+| `[app] screen circle "zebras" ok=true ... uia=1 role=link source=uia reason=accessibility link match box=963,215,685,26` | A search-results circle chose an accessible result link over the search box word. The overlay stays for about 5 seconds. `box=x,y,w,h` gives the circled screen box. |
+| `[app] screen circle "zebras" ok=true ... check=confirmed agreement=1.00 reason=OCR result title match box=964,517,413,14` | Accessibility was unavailable or had no link-role result, so the circle used an OCR result title line. Only an accessible `link` counts as a result link; buttons, menus, text fields, tabs and bare OCR search-box words are skipped. The second OCR pass confirmed the title. Bare search-box words, text fields, tabs, long description lines and sentence-like lines are skipped; if no title is visible yet, the screen runner keeps polling for one. |
 | `[app] screen verify "saved" ok=true ... check=confirmed ...` | OCR result for a `verifyText` step. |
 | `[app] screen describe ok=true ... check=partial agreement=0.99 confirmed=6 unconfirmed=2 reason=...` | Screen-reading answer check for `what's on my screen` (also `screen text` for `read the text on my screen` and `screen mark` for `show what you see`/`mark`). `confirmed` lines were shown or marked; `unconfirmed` lines were left out. Each line is compared with the same second OCR pass; logs add `verifyMs`, `check`, `agreement`, `confirmed`, `unconfirmed` and the combined reason. |
 | `check=confirmed` / `check=partial` for screen reading | `confirmed` means every shown line passed the second pass; `partial` means some lines passed and the unconfirmed lines were omitted and counted. `check=mismatch` or `check=none` with `confirmed=0` means the answer said the text could not be confirmed. |
 | `check=confirmed agreement=0.96` | The second OCR pass read the target, matched the same words at the same place, and agreed with the first reading. Screen-reading lines also require at least 80% of the first line's text and matching row words inside the first line box. |
+| `check=accessibility agreement=0.96` | The target came from an accessible control (for example an exact link or a search-result video link) and no OCR crop was needed for it. The confidence is the label match against the control's accessible name. |
 | `check=mismatch ... ocrCheck=second OCR pass read "..." (match 0.33 < 0.8)` | The second OCR pass did not match the query, disagreed with the first reading, returned no word positions, or matched words outside the first target area. Parachute did not act; it offered teach mode. Screen-reading lines that fail the check are omitted and counted. |
 | `check=unavailable ... ocrCheck=second OCR pass unavailable: ...` | The check could not run. Parachute did not act; it offered teach mode. Check the OCR helper state and log. |
 | `teach: start source=voice\|tray\|confidence failure trigger=yes\|no` | Teach mode started and where it came from. |
@@ -97,7 +105,7 @@ Popup shows **Voice is not ready** with **Retry**. The log has `voice capture er
 - Look at the log line near the error. A microphone permission error means Windows blocked microphone access for desktop apps: open **Settings > Privacy & security > Microphone**, turn on microphone access and **Let desktop apps access your microphone**, then select **Retry**.
 - Check the microphone is connected and not used only by another app. If the log says `Microphone is busy or not working`, close other apps that use the microphone.
 - The log line `voice mic: <name>` shows which microphone Parachute opened. Use **Mic** in the popup to choose your real microphone from the list. **Automatic** skips known virtual inputs such as Steam Streaming Microphone. You can also choose your real microphone as the default input under **Settings > System > Sound > Input**.
-- Whisper needs no Windows speech language pack. If the log says `The Whisper voice files are missing.` or `Whisper did not start in time`, reinstall Parachute; the installer includes the Whisper engine and English model.
+- Parakeet needs no Windows speech language pack. If the log says `The Parakeet voice files are missing.` or `Parakeet did not start in time`, reinstall Parachute; the installer includes the Parakeet engine and v3 model.
 - If transcription is slow, your CPU is busy or the command was long. The popup shows **Transcribing…** until it finishes; wait for the reply before the next command.
 - Select **Retry** or restart Parachute.
 
@@ -115,6 +123,8 @@ The popup OCR `2×` badge shows the reader state. The log has `screen ... ok=fal
 - If the second pass finds no matching text or cannot locate the matched words, Parachute treats it as a mismatch and blocks the action.
 - Screen-reading line checks reject a line if the second pass reads too little of it (under 80% coverage), reads different text, or returns no row words inside the first line box. One unavailable line marks the whole answer's check as `unavailable`; confirmed lines can still be shown with the unconfirmed count.
 - If the log says `check=unavailable` and `second OCR pass unavailable: ...`, the check failed. Check `reader:verify` and the OCR helper; Parachute blocks the action instead of guessing.
+- If the log has `uia=1 role=... source=both`, accessibility matched the OCR target and the accessible control box was used. `source=uia` with `check=accessibility` means accessibility found the control on its own (OCR missed it or pointed at a different word). Chrome and Edge can take a second or two on the very first accessibility read while their web-content tree switches on; later reads are faster.
+- For `click on wiki` or bare labels like `projects`, a target not found on screen is logged with confidence below `0.8` and `check=not run`, then `smart click ... was not on screen` if a site fallback opens. For short 1–4 word bare labels there is no fallback: a miss offers teach mode.
 - If a step fails, Parachute says the failure reply and offers teach mode. Check the `reason=` and `ocrCheck=` fields in the log for the score and rule.
 
 ### Chained commands run too early or type into the wrong window
@@ -240,11 +250,11 @@ Importing a skill with the same `id` replaces it in place. `skills: saved ... so
 | `PA_TEST_HOOKS=<path>` | Loads a main-process test hook module. `tests/ocr-e2e.mjs` points it to `tests/ocr-e2e-hooks.cjs`; normal runs load nothing. |
 | `PA_TEST_OCR=mismatch` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns the text `Simulated mismatch`. Tests the OCR check failure path and teach offer. |
 | `PA_TEST_OCR=error` | Read by `tests/ocr-e2e-hooks.cjs`: the second OCR pass returns `Simulated OCR check failure`. Tests the unavailable-check path. |
-| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. With the test hook module loaded, Whisper and real microphone capture are skipped so microphone audio cannot interrupt a test. |
+| `PA_READER_TEST=1` | In a test build (`npm run build:test`), loads `tests/ocr-e2e-renderer.ts`, which adds `window.__paTest` to the popup. Tests call `__paTest.speech(text)` and `__paTest.state()` to simulate recognized phrases. With the test hook module loaded, the speech server and real microphone capture are skipped so microphone audio cannot interrupt a test. |
 | `PA_OCR_FIXTURE=1` | With the test hook module loaded, opens the rendered OCR test fixture window (`tests/ocr-fixture.html`) and enables its after-read label swap hook. Used by `tests/ocr-e2e.mjs` only. |
 | `PA_OCR_E2E=real\|unavailable\|dpi` | With the test hook module loaded, runs the main-process OCR end-to-end driver (`tests/ocr-e2e-main.cjs`) and exits. Used by `tests/ocr-e2e.mjs` only. |
 | `PA_USER_DATA=<folder>` | Read by `tests/ocr-e2e-hooks.cjs`: uses a separate user-data folder for the run. Used by the self-test and OCR end-to-end tests so real skills and logs are not changed. |
-| `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. With the test hook module loaded, Whisper and real microphone capture are skipped so microphone audio cannot interrupt the run. |
+| `PA_SELFTEST=1` with `--smoke` | Runs the built-in renderer self-test and exits. With the test hook module loaded, the speech server and real microphone capture are skipped so microphone audio cannot interrupt the run. |
 
 Self-test from the project folder:
 
@@ -254,7 +264,7 @@ PA_SELFTEST=1 ./node_modules/electron/dist/electron.exe . --smoke
 
 Look for `SELFTEST_PASS` and the check count. A failure prints `[selftest] FAIL <name>`.
 
-Full tests from the project folder (builds first, then runs the self-test, the local Whisper transcription check and the real OCR end-to-end scenarios):
+Full tests from the project folder (builds first, then runs the self-test, the local Parakeet transcription check and the real OCR end-to-end scenarios):
 
 ```bash
 npm test

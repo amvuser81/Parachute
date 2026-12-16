@@ -1,6 +1,7 @@
 import {
   buildPlan,
   COMMAND_CONFIDENCE,
+  isChatterPhrase,
   isPauseListenPhrase,
   isQuitPhrase,
   isResumeListenPhrase,
@@ -28,15 +29,19 @@ import {
   SKILL_CONFIDENCE,
   type Skill,
 } from './skills';
+import { findSite, siteSearchUrl } from './sites';
+import { chooseTarget, labelSimilarity, uiaElementAtPoint } from './targeting';
+import { correctTranscript, phoneticKey, repairTranscriptWithContext, spellSimilarity } from './transcriptFix';
+import type { UiaElement } from './native';
 import {
   VoiceSegmenter,
-  WHISPER_SAMPLE_RATE,
+  SPEECH_SAMPLE_RATE,
   choosePhysicalMicrophone,
   pickableMicrophones,
   cleanTranscript,
   encodeWav,
   formatMicLabel,
-  isLikelyWhisperNoise,
+  isLikelySpeechNoise,
   isVirtualMicLabel,
   micErrorMessage,
   resamplePcm,
@@ -503,6 +508,42 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('agreement: yes please', isAgreementPhrase('yes please'));
   check('agreement: no is not agreement', !isAgreementPhrase('no'));
   check('agreement: open notepad is not agreement', !isAgreementPhrase('open notepad'));
+  check('agreement: alright then accepts', isAgreementPhrase('alright then'));
+  check('agreement: alrighty is not agreement', !isAgreementPhrase('Alrighty.'));
+  check('agreement: alright now is not agreement', !isAgreementPhrase('Alright now.'));
+  check('agreement: yes open notepad is not agreement', !isAgreementPhrase('yes open notepad'));
+  check('agreement: yes go ahead and teach me accepts', isAgreementPhrase('yes go ahead and teach me'));
+  check('agreement: alright go ahead and do it accepts', isAgreementPhrase('alright go ahead and do it'));
+  check(
+    'chatter: alrighty, mhm, alright now and sibling acknowledgements are chatter',
+    isChatterPhrase('Alrighty.') &&
+      isChatterPhrase('mhm') &&
+      isChatterPhrase('Alright now.') &&
+      isChatterPhrase('Sure thing.') &&
+      isChatterPhrase('Sounds good.') &&
+      isChatterPhrase('All righty.') &&
+      isChatterPhrase('Mm-hmm.') &&
+      isChatterPhrase('Mm-hm.') &&
+      isChatterPhrase('Uh-huh.') &&
+      isChatterPhrase('Mmhmm.') &&
+      isChatterPhrase('Uhhuh.') &&
+      isChatterPhrase('Hey Parachute, alrighty.'),
+  );
+  check(
+    'chatter: real commands and labels are not chatter',
+    !isChatterPhrase('open notepad') && !isChatterPhrase('projects') && !isChatterPhrase('click on projects') &&
+      !isChatterPhrase('double-click') && !isChatterPhrase('right-click'),
+  );
+      check(
+      'planner: alrighty, mhm and sure thing do not click a screen label',
+      planCommand('Alrighty.').plan === null &&
+        planCommand('mhm').plan === null &&
+        planCommand('Sure thing.').plan === null &&
+        planCommand('Mm-hmm.').plan === null &&
+        planCommand('Uh-huh.').plan === null &&
+        planCommand('Hey Parachute, alrighty.').plan === null,
+      JSON.stringify(planCommand('Alrighty.')),
+    );
   {
     const bare = parseTeachRequest('teach parachute a new task');
     check('teach request: bare', !!bare && bare.task === '');
@@ -668,23 +709,23 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('step label', stepLabel({ kind: 'screen', action: 'click', query: 'save' }) === 'Clicking "save"');
   check('step label verify', stepLabel({ kind: 'screen', action: 'verify', query: 'saved' }) === 'Verifying "saved"');
 
-  /* Whisper transcript, microphone choice and audio helpers */
-  check('whisper: click with a trailing period', screen('Click Save.', 'click', 'save'));
-  check("whisper: what's on my screen with a question mark", screen("What's on my screen?", 'describe'));
-  check('whisper: find with a trailing period', screen('Find Confirm Billing.', 'locate', 'confirm billing'));
-  check('whisper: pause listening with a trailing period', isPauseListenPhrase('Pause listening.'));
+  /* Speech transcripts, microphone choice and audio helpers */
+  check('speech: click with a trailing period', screen('Click Save.', 'click', 'save'));
+  check("speech: what's on my screen with a question mark", screen("What's on my screen?", 'describe'));
+  check('speech: find with a trailing period', screen('Find Confirm Billing.', 'locate', 'confirm billing'));
+  check('speech: pause listening with a trailing period', isPauseListenPhrase('Pause listening.'));
   {
     const st = steps('Open Notepad then type "Hello World".');
     const last = st[st.length - 1];
     check(
-      'whisper: chained command with quoted text and a period',
+      'speech: chained command with quoted text and a period',
       st.length >= 3 && !!last && last.kind === 'native' && last.cmd.op === 'type' && last.cmd.text === 'Hello World',
     );
   }
-  check('whisper: transcript cleanup removes blank audio tags', cleanTranscript('  [BLANK_AUDIO]  Click   Save.\n') === 'Click Save.');
+  check('speech: transcript cleanup removes blank audio tags', cleanTranscript('  [BLANK_AUDIO]  Click   Save.\n') === 'Click Save.');
   check(
-    'whisper: short silence hallucination is ignored',
-    isLikelyWhisperNoise('Thank you.', 1400) && !isLikelyWhisperNoise('Pause listening.', 900),
+    'speech: short silence hallucination is ignored',
+    isLikelySpeechNoise('Thank you.', 1400) && !isLikelySpeechNoise('Pause listening.', 900),
   );
   check('voice: virtual input is detected', isVirtualMicLabel('Microphone (Steam Streaming Microphone)') && !isVirtualMicLabel('Microphone Array (Realtek(R) Audio)'));
   {
@@ -721,7 +762,7 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
   check('voice: label strips Windows Default prefix', formatMicLabel('Default - Microphone Array (Realtek(R) Audio)') === 'Microphone Array (Realtek(R) Audio)');
   check('voice: blocked microphone explains how to fix it', /Allow it in Windows Settings/.test(micErrorMessage({ name: 'NotAllowedError' })));
   {
-    const wav = encodeWav(new Float32Array([0, 0.5, -0.5]), WHISPER_SAMPLE_RATE);
+    const wav = encodeWav(new Float32Array([0, 0.5, -0.5]), SPEECH_SAMPLE_RATE);
     const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
     const tag = (offset: number, length: number) => String.fromCharCode(...wav.slice(offset, offset + length));
     check(
@@ -778,6 +819,317 @@ export async function runSelfTest(_opts: SelfTestOptions = {}): Promise<boolean>
       if (segmenter.speaking) spokeLater = true;
     }
     check('voice: sudden steady noise is rejected and re-learned', event === null && !spokeLater);
+  }
+
+  /* Flexible commands, site workflows and screen-label shortcuts */
+  {
+    const wikiClick = first('click on wiki');
+    check(
+      'flexible click: click on wiki tries a screen link then opens Wikipedia',
+      !!wikiClick && wikiClick.kind === 'smartClick' && wikiClick.query === 'wiki' && wikiClick.fallbackLaunch === 'wikipedia',
+    );
+    check('flexible go to: go to wiki opens Wikipedia', native('go to wiki', 'launch', (c) => c.target === 'wikipedia'));
+    check('flexible open: open wiki opens Wikipedia', native('open wiki', 'launch', (c) => c.target === 'wikipedia'));
+    check('flexible go to: go to GitHub opens GitHub', native('go to github', 'launch', (c) => c.target === 'github'));
+    const yt = steps('go to youtube and search for zebras');
+    check(
+      'youtube workflow: opens zebra search results',
+      yt.length >= 2 &&
+        yt[0].kind === 'native' &&
+        yt[0].cmd.op === 'launch' &&
+        yt[0].cmd.target === 'https://www.youtube.com/results?search_query=zebras',
+    );
+    check(
+      'youtube workflow: circles the matching zebra result after results load',
+      yt.length >= 2 && yt[1].kind === 'screen' && yt[1].action === 'circle' && yt[1].query === 'zebras' && (yt[1].holdMs ?? 0) >= 3000 && (yt[1].timeoutMs ?? 0) >= 5000,
+    );
+    for (const phrase of ['search for zebras on youtube', 'search youtube for zebras', 'find zebras on youtube']) {
+      const ss = steps(phrase);
+      check(
+        `site search: ${phrase}`,
+        ss.length >= 2 &&
+          ss[0].kind === 'native' &&
+          ss[0].cmd.op === 'launch' &&
+          ss[0].cmd.target === 'https://www.youtube.com/results?search_query=zebras' &&
+          ss[1].kind === 'screen' &&
+          ss[1].action === 'circle',
+      );
+    }
+    const gh = steps('go to github and search for react');
+    check(
+      'site search: GitHub search opens results',
+      gh.length === 1 && gh[0].kind === 'native' && gh[0].cmd.op === 'launch' && gh[0].cmd.target === 'https://github.com/search?q=react',
+    );
+    const bare = planCommand('projects');
+    check(
+      'screen label: saying projects makes a click on projects plan',
+      !!bare.plan && bare.confidence >= COMMAND_CONFIDENCE && bare.plan.steps[0].kind === 'smartClick' && bare.plan.steps[0].query === 'projects',
+    );
+    const goProj = first('go to projects');
+    check('screen label: go to projects clicks the on-screen label', !!goProj && goProj.kind === 'smartClick' && goProj.query === 'projects');
+    const openProj = first('open projects');
+    check(
+      'screen label: open projects tries the screen first and keeps a launch fallback',
+      !!openProj && openProj.kind === 'smartClick' && openProj.query === 'projects' && openProj.fallbackLaunch === 'projects',
+    );
+    check('screen label: buildPlan still rejects a sentence', buildPlan('make me a sandwich') === null);
+    check('site table: wiki alias resolves to Wikipedia', findSite('wiki')?.id === 'wikipedia' && !!siteSearchUrl(findSite('youtube')!, 'zebras'));
+  }
+
+  /* Speech self-repair: homophones, site names and screen vocabulary */
+  {
+    check('transcript fix: clique on wiki becomes click on wiki', correctTranscript('Clique on wiki.').text === 'click on wiki.');
+    check('transcript fix: quick on wiki becomes click on wiki', correctTranscript('Quick on wiki').text === 'click on wiki');
+    check('transcript fix: go too git hub becomes go to github', correctTranscript('Go too git hub').text === 'go to github');
+    check('transcript fix: open you tube becomes open youtube', correctTranscript('Open you tube').text.toLowerCase() === 'open youtube');
+    check('transcript fix: write click Save becomes right click Save', correctTranscript('write click Save').text === 'right click Save');
+    check('transcript fix: click on wicky becomes click on wiki', correctTranscript('click on wicky').text === 'click on wiki');
+    check('transcript fix: clean phrase is unchanged', correctTranscript('search for zebras').text === 'search for zebras');
+    check('transcript fix: already-correct screen question is unchanged', correctTranscript("What's on my screen?").text === "What's on my screen?");
+    check('transcript fix: clique and click share a sound code', phoneticKey('clique') === phoneticKey('click'));
+    check('transcript fix: spell similarity accepts zebres and zebras', spellSimilarity('zebres', 'zebras') >= 0.82);
+    check('transcript fix: short distinct words are not sound-alikes in spelling', spellSimilarity('safe', 'save') < 0.82 && spellSimilarity('email', 'gmail') < 0.82);
+    check('transcript fix: go to youtub repairs a site typo', correctTranscript('go to youtub').text === 'go to youtube');
+    check('transcript fix: open githb repairs a site typo', correctTranscript('open githb').text === 'open github');
+    check('transcript fix: play jazz on youtub repairs the site name', correctTranscript('play jazz on youtub').text === 'play jazz on youtube');
+    check('transcript fix: search for zebras on youtub repairs the site name', correctTranscript('search for zebras on youtub').text === 'search for zebras on youtube');
+    check('transcript fix: scrol down repairs to scroll down', correctTranscript('scrol down').text === 'scroll down');
+    check('transcript fix: clcik on save repairs to click on save', correctTranscript('clcik on save').text === 'click on save');
+    check('transcript fix: screenshot is not rewritten to shot', correctTranscript('screenshot').text === 'screenshot');
+    const fillerClick = correctTranscript('click, hold on projects.');
+    check(
+      'transcript fix: filler hold on after click is removed',
+      fillerClick.text === 'click projects.' && fillerClick.fixes.includes('filler'),
+      `${fillerClick.text} [${fillerClick.fixes.join(', ')}]`,
+    );
+    check(
+      'transcript fix: cleaned filler click builds a screen plan',
+      first(fillerClick.text)?.kind === 'screen' && (first(fillerClick.text) as { query?: string })?.query === 'projects',
+      JSON.stringify(first(fillerClick.text)),
+    );
+    const leadFiller = correctTranscript('Hey Parachute, can you click, hold on projects.');
+    check(
+      'transcript fix: filler removal works after a wake word and polite lead-in',
+      leadFiller.text === 'Hey Parachute, can you click projects.' && leadFiller.fixes.includes('filler'),
+      leadFiller.text,
+    );
+    const chainFiller = correctTranscript('open notepad then click, um, projects.');
+    check(
+      'transcript fix: filler removal works inside a chained command',
+      chainFiller.text === 'open notepad then click projects.' && chainFiller.fixes.includes('filler'),
+      chainFiller.text,
+    );
+    check(
+      'transcript fix: a real Hold On label is not stripped without a pause comma',
+      correctTranscript('click Hold On button').text === 'click Hold On button' &&
+        correctTranscript('click, hold on button').text === 'click, hold on button',
+    );
+    check(
+      'transcript fix: comma after click is ignored by the planner',
+      first('click, projects.')?.kind === 'screen' && (first('click, projects.') as { query?: string })?.query === 'projects',
+      JSON.stringify(first('click, projects.')),
+    );
+    check(
+      'transcript fix: standalone hold on and wait commands stay unchanged',
+      correctTranscript('hold on').text === 'hold on' && isStopPhrase('hold on') && correctTranscript('wait 2 seconds').text === 'wait 2 seconds',
+    );
+    const falseFriends = ['pull requests', 'readme', 'safe', 'saved', 'privacy', 'previous', 'watch later', 'email', 'whether', 'search for amazing', 'click on amazing', 'find amazing'];
+    for (const phrase of falseFriends) {
+      check(`transcript fix: keeps real phrase "${phrase}" unchanged`, correctTranscript(phrase).text === phrase, correctTranscript(phrase).text);
+    }
+    const ctxFix = repairTranscriptWithContext('click on projecs', { accessibleNames: ['Projects'] });
+    check('transcript fix: screen vocabulary repairs a misheard target', ctxFix.text === 'click on Projects' && ctxFix.changed, ctxFix.text);
+    const ocrFix = correctTranscript('click on zebres', { ocrLines: ['Zebras', 'National Geographic'] });
+    check('transcript fix: OCR words repair a misheard label', ocrFix.text === 'click on Zebras' && ocrFix.changed, ocrFix.text);
+    const ctxSearch = correctTranscript('go to youtube and search for zebres', { ocrLines: ['Zebras'] });
+    check('transcript fix: screen words repair only the query in a site search', ctxSearch.text === 'go to youtube and search for Zebras' && ctxSearch.changed, ctxSearch.text);
+    const ctxSiteSearch = repairTranscriptWithContext('search for zebres on youtube', { accessibleNames: ['Zebras'] });
+    check('transcript fix: site search query is repaired and the site stays', ctxSiteSearch.text === 'search for Zebras on youtube', ctxSiteSearch.text);
+    const siteArg = repairTranscriptWithContext('search for amazing', { accessibleNames: ['Amazon'] });
+    check('transcript fix: context does not turn a search argument into a site name', siteArg.text === 'search for amazing', siteArg.text);
+    const wrongTarget = repairTranscriptWithContext('make me a sandwich', { accessibleNames: ['Projects'] });
+    check('transcript fix: unrelated sentence is not rewritten from screen words', wrongTarget.text === 'make me a sandwich');
+    const zFix = correctTranscript('Go to youtube and search for z-bros.');
+    const zSteps = steps(zFix.text);
+    check(
+      'transcript fix: z-bros in a search query repairs to zebras',
+      zFix.text === 'Go to youtube and search for zebras.' && zFix.changed,
+      zFix.text,
+    );
+    check(
+      'transcript fix: repaired zebra query opens YouTube results and circles zebras',
+      zSteps[0]?.kind === 'native' &&
+        zSteps[0].cmd.op === 'launch' &&
+        zSteps[0].cmd.target === 'https://www.youtube.com/results?search_query=zebras' &&
+        zSteps.some((s) => s.kind === 'screen' && s.action === 'circle' && s.query === 'zebras'),
+      JSON.stringify(zSteps),
+    );
+    check(
+      'transcript fix: other zebra mishearings and zee bros repair in a search query',
+      correctTranscript('search for z bros').text === 'search for zebras' &&
+        correctTranscript('search for zebros on youtube').text === 'search for zebras on youtube' &&
+        correctTranscript('go to youtube and search for zee bros').text === 'go to youtube and search for zebras',
+      correctTranscript('search for zebros on youtube').text,
+    );
+    check('transcript fix: z-bros outside a search query is not changed', correctTranscript('click on z-bros').text === 'click on z-bros');
+    check(
+      'transcript fix: repaired command builds a real plan',
+      !!buildPlan(correctTranscript('Clique on wiki.').text) && buildPlan(correctTranscript('Clique on wiki.').text)?.steps[0].kind === 'smartClick',
+    );
+  }
+
+  /* OCR + accessibility target fusion */
+  {
+    const ocrLines = [
+      {
+        text: 'Projects',
+        x: 400,
+        y: 120,
+        w: 70,
+        h: 20,
+        words: [{ text: 'Projects', x: 400, y: 120, w: 70, h: 20 }],
+      },
+      {
+        text: 'Save',
+        x: 900,
+        y: 700,
+        w: 40,
+        h: 20,
+        words: [{ text: 'Save', x: 900, y: 700, w: 40, h: 20 }],
+      },
+    ];
+    const links: UiaElement[] = [
+      { name: 'Projects', role: 'link', x: 398, y: 118, w: 76, h: 26, enabled: true },
+      { name: 'Wikipedia The Free Encyclopedia', role: 'link', x: 90, y: 100, w: 140, h: 38, enabled: true },
+      { name: 'Save', role: 'button', x: 1100, y: 700, w: 60, h: 28, enabled: false },
+    ];
+    const both = chooseTarget('projects', ocrLines, links, 'click');
+    check(
+      'targets: OCR and accessibility at the same place agree',
+      !!both.hit && both.source === 'both' && both.role === 'link' && both.confidence >= TARGET_CONFIDENCE && !!both.ocrHit,
+      `${both.source} ${both.reason}`,
+    );
+    check(
+      'targets: fused match uses the control box',
+      both.hit?.x === 398 && both.hit?.y === 118 && both.hit?.w === 76 && both.hit?.h === 26,
+    );
+    const uiaOnly = chooseTarget('projects', [], links, 'click');
+    check(
+      'targets: accessible link works when OCR misses the label',
+      !!uiaOnly.hit && uiaOnly.source === 'uia' && uiaOnly.role === 'link' && uiaOnly.hit.text === 'Projects',
+      uiaOnly.reason,
+    );
+    const ocrOnly = chooseTarget('Save', ocrLines, [], 'click');
+    check('targets: OCR still works alone', !!ocrOnly.hit && ocrOnly.source === 'ocr' && ocrOnly.hit.text === 'Save');
+    const disabled = chooseTarget('Save', [], links, 'click');
+    check('targets: disabled accessible button is rejected', disabled.hit === null && disabled.confidence < TARGET_CONFIDENCE);
+    const hidden = chooseTarget('Projects', [], [{ ...links[0], offscreen: true }], 'click');
+    check('targets: offscreen accessible link is rejected', hidden.hit === null);
+    const moved = chooseTarget('projects', ocrLines, [{ name: 'Projects', role: 'link', x: 1200, y: 400, w: 80, h: 26, enabled: true }], 'click');
+    check('targets: click prefers an exact accessible control over a different OCR hit', moved.source === 'uia' && moved.hit?.x === 1200);
+    const partial = chooseTarget('the free encyclopedia', [], links, 'click');
+    check('targets: words inside a longer accessible name match with a penalty', !!partial.hit && partial.confidence >= TARGET_CONFIDENCE && partial.confidence < 1);
+    const chatterTarget = chooseTarget(
+      'Alrighty',
+      [],
+      [{ name: 'Toggle right panel', role: 'button', x: 700, y: 10, w: 30, h: 24, enabled: true }],
+      'click',
+    );
+    check(
+      'targets: a filler word does not match part of a button name',
+      chatterTarget.hit === null && labelSimilarity('alrighty', 'Toggle right panel') < TARGET_CONFIDENCE,
+      `${chatterTarget.confidence.toFixed(2)} ${chatterTarget.reason}`,
+    );
+    check('targets: label similarity accepts a zebra video title', labelSimilarity('zebras', 'Zebras - National Geographic') >= TARGET_CONFIDENCE);
+    const ytSearchBox = [
+      { text: 'zebras', x: 652, y: 108, w: 47, h: 12, words: [{ text: 'zebras', x: 652, y: 108, w: 47, h: 12 }] },
+    ];
+    const ytResults: UiaElement[] = [
+      { name: 'Zebras for Kids: Learn all About Zebras - FreeSchool 3 minutes, 31 seconds', role: 'link', x: 963, y: 215, w: 415, h: 26, enabled: true },
+      { name: 'zebras - YouTube - Memory usage - 677 MB', role: 'tab', x: 28, y: 0, w: 256, h: 41, enabled: true },
+    ];
+    const circlePick = chooseTarget('zebras', ytSearchBox, ytResults, 'circle');
+    check(
+      'targets: circle prefers a zebra video link over the search box word',
+      !!circlePick.hit &&
+        circlePick.source === 'uia' &&
+        circlePick.role === 'link' &&
+        /^Zebras for Kids/.test(circlePick.hit.text) &&
+        circlePick.hit.x === 963,
+      `${circlePick.source} ${circlePick.reason}`,
+    );
+    const ytTitleLine = {
+      text: 'Zebras for Kids: Learn all About Zebras - FreeSchool',
+      x: 964,
+      y: 220,
+      w: 413,
+      h: 14,
+      words: [{ text: 'Zebras', x: 964, y: 220, w: 48, h: 14 }],
+    };
+    const circleOcrPick = chooseTarget('zebras', [...ytSearchBox, ytTitleLine], [], 'circle');
+    check(
+      'targets: circle OCR fallback picks a result title line over the search box word',
+      !!circleOcrPick.hit &&
+        circleOcrPick.source === 'ocr' &&
+        /^Zebras for Kids/.test(circleOcrPick.hit.text) &&
+        circleOcrPick.hit.x === 964 &&
+        circleOcrPick.confidence >= TARGET_CONFIDENCE,
+      `${circleOcrPick.source} ${circleOcrPick.hit?.text ?? ''} ${circleOcrPick.confidence.toFixed(2)}`,
+    );
+    const ytDescriptionLine = {
+      text: 'Discover the unique adaptations and behaviors of African zebras, from their stripes to their herds.',
+      x: 964,
+      y: 310,
+      w: 420,
+      h: 12,
+    };
+    const circleWithDesc = chooseTarget('zebras', [...ytSearchBox, ytDescriptionLine, ytTitleLine], [], 'circle');
+    check(
+      'targets: circle OCR fallback prefers a result title over a long description line',
+      !!circleWithDesc.hit && circleWithDesc.source === 'ocr' && /^Zebras for Kids/.test(circleWithDesc.hit.text),
+      `${circleWithDesc.source} ${circleWithDesc.hit?.text ?? 'none'} ${circleWithDesc.confidence.toFixed(2)}`,
+    );
+    const circleOnlyDesc = chooseTarget('zebras', [...ytSearchBox, ytDescriptionLine], [], 'circle');
+    check(
+      'targets: circle OCR fallback never circles only the search box word or a description',
+      circleOnlyDesc.hit === null && circleOnlyDesc.ocrHit === null,
+      `${circleOnlyDesc.source} ${circleOnlyDesc.reason}`,
+    );
+    const noLinksUia: UiaElement[] = [
+      { name: 'zebras', role: 'edit', x: 650, y: 105, w: 250, h: 26, enabled: true },
+      { name: 'zebras - YouTube', role: 'tab', x: 28, y: 0, w: 256, h: 41, enabled: true },
+      { name: 'Search', role: 'button', x: 905, y: 105, w: 34, h: 26, enabled: true },
+    ];
+    const circleNoLinkPick = chooseTarget('zebras', [...ytSearchBox, ytDescriptionLine, ytTitleLine], noLinksUia, 'circle');
+    check(
+      'targets: circle without an accessible result link picks the OCR title, not a text field or tab',
+      !!circleNoLinkPick.hit &&
+        circleNoLinkPick.source === 'ocr' &&
+        /^Zebras for Kids/.test(circleNoLinkPick.hit.text) &&
+        circleNoLinkPick.hit.x === 964,
+      `${circleNoLinkPick.source} ${circleNoLinkPick.hit?.text ?? 'none'} ${circleNoLinkPick.reason}`,
+    );
+    const matchingButtonUia: UiaElement[] = [
+      { name: 'Zebras for Kids: Learn all About Zebras - FreeSchool', role: 'button', x: 900, y: 500, w: 520, h: 40, enabled: true },
+      { name: 'zebras', role: 'edit', x: 650, y: 105, w: 250, h: 26, enabled: true },
+    ];
+    const circleButtonFallback = chooseTarget('zebras', [...ytSearchBox, ytTitleLine], matchingButtonUia, 'circle');
+    check(
+      'targets: circle ignores a matching button when no accessible result link exists',
+      !!circleButtonFallback.hit && circleButtonFallback.source === 'ocr' && /^Zebras for Kids/.test(circleButtonFallback.hit.text),
+      `${circleButtonFallback.source} role=${circleButtonFallback.role ?? 'none'} ${circleButtonFallback.hit?.text ?? 'none'}`,
+    );
+    const circleSingular = chooseTarget('zebra', [...ytSearchBox, ytTitleLine], [], 'circle');
+    check(
+      'targets: circle OCR fallback matches a singular query against a plural title',
+      !!circleSingular.hit && circleSingular.source === 'ocr' && /^Zebras for Kids/.test(circleSingular.hit.text),
+      `${circleSingular.source} ${circleSingular.hit?.text ?? 'none'} ${circleSingular.confidence.toFixed(2)}`,
+    );
+    const nested: UiaElement[] = [
+      { name: 'Card', role: 'link', x: 100, y: 100, w: 500, h: 300 },
+      { name: 'Play', role: 'button', x: 120, y: 120, w: 40, h: 40 },
+    ];
+    check('targets: click point prefers the smallest accessible control', uiaElementAtPoint(nested, 130, 130)?.name === 'Play');
   }
 
   /* Popup DOM checks */

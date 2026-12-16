@@ -1,8 +1,8 @@
-/* Local voice capture for Whisper: microphone choice, speech detection and WAV encoding. */
+/* Local voice capture for speech recognition: microphone choice, speech detection and WAV encoding. */
 
-export const WHISPER_SAMPLE_RATE = 16000;
+export const SPEECH_SAMPLE_RATE = 16000;
 export const FRAME_MS = 20;
-export const FRAME_SAMPLES = (WHISPER_SAMPLE_RATE * FRAME_MS) / 1000;
+export const FRAME_SAMPLES = (SPEECH_SAMPLE_RATE * FRAME_MS) / 1000;
 const PREROLL_MS = 300;
 const SILENCE_MS = 650;
 const MAX_UTTERANCE_MS = 12000;
@@ -98,7 +98,7 @@ export function micErrorMessage(err: unknown): string {
 }
 
 /* Downsample with a short box filter so 48 kHz microphone audio becomes clean 16 kHz speech. */
-export function resamplePcm(input: Float32Array, inRate: number, outRate = WHISPER_SAMPLE_RATE): Float32Array {
+export function resamplePcm(input: Float32Array, inRate: number, outRate = SPEECH_SAMPLE_RATE): Float32Array {
   if (!input.length) return new Float32Array(0);
   if (!inRate || inRate === outRate) return input.slice();
   const ratio = inRate / outRate;
@@ -118,7 +118,7 @@ export function resamplePcm(input: Float32Array, inRate: number, outRate = WHISP
   return out;
 }
 
-export function encodeWav(samples: Float32Array, sampleRate = WHISPER_SAMPLE_RATE): Uint8Array {
+export function encodeWav(samples: Float32Array, sampleRate = SPEECH_SAMPLE_RATE): Uint8Array {
   const dataLength = samples.length * 2;
   const buffer = new ArrayBuffer(44 + dataLength);
   const view = new DataView(buffer);
@@ -160,8 +160,8 @@ export function cleanTranscript(raw: string): string {
     .trim();
 }
 
-/* Small English model sometimes invents short polite phrases from silence or noise. */
-export function isLikelyWhisperNoise(text: string, durationMs: number): boolean {
+/* The speech model sometimes invents short polite phrases from silence or noise. */
+export function isLikelySpeechNoise(text: string, durationMs: number): boolean {
   if (durationMs > 2400) return false;
   const norm = String(text || '')
     .toLowerCase()
@@ -216,7 +216,7 @@ export class VoiceSegmenter {
     this.calibCount = 0;
   }
 
-  push(frame: Float32Array, sampleRate = WHISPER_SAMPLE_RATE): VoiceSegment | null {
+  push(frame: Float32Array, sampleRate = SPEECH_SAMPLE_RATE): VoiceSegment | null {
     if (!frame.length) return null;
     const rms = rmsOf(frame);
     const frameMs = (frame.length / sampleRate) * 1000;
@@ -544,7 +544,7 @@ export class VoiceCapture {
   private onAudio(ev: AudioProcessingEvent): void {
     if (this.stopped || this.busy || !this.ctx) return;
     const input = ev.inputBuffer.getChannelData(0);
-    const pcm = resamplePcm(input, this.ctx.sampleRate, WHISPER_SAMPLE_RATE);
+    const pcm = resamplePcm(input, this.ctx.sampleRate, SPEECH_SAMPLE_RATE);
     if (this.pending.length) {
       const merged = new Float32Array(this.pending.length + pcm.length);
       merged.set(this.pending);
@@ -565,13 +565,13 @@ export class VoiceCapture {
         this.opts.onLevel(Math.max(0, Math.min(1, level / 0.12)));
       }
       const wasSpeaking = this.segmenter.speaking;
-      const done = this.segmenter.push(frame, WHISPER_SAMPLE_RATE);
+      const done = this.segmenter.push(frame, SPEECH_SAMPLE_RATE);
       if (!wasSpeaking && this.segmenter.speaking) this.setPhase('hearing');
       if (done) {
         this.pending = new Float32Array(0);
         this.busy = true;
         this.setPhase('transcribing');
-        const wav = encodeWav(done.samples, WHISPER_SAMPLE_RATE);
+        const wav = encodeWav(done.samples, SPEECH_SAMPLE_RATE);
         void this.runUtterance(wav, done.durationMs);
         return;
       }

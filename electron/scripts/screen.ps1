@@ -7,6 +7,17 @@ try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = [System.
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$script:uiaAvailable = $true
+$script:browserWarmedPids = @{}
+try {
+  Add-Type -AssemblyName UIAutomationClient
+  Add-Type -AssemblyName UIAutomationTypes
+} catch {
+  $script:uiaAvailable = $false
+}
+# Parachute passes its main process id; its own windows are never accessibility targets.
+$script:ownPid = 0
+try { $script:ownPid = [int]$env:PA_OWN_PID } catch { $script:ownPid = 0 }
 Add-Type @"
 using System;
 using System.Collections.Generic;
@@ -55,6 +66,42 @@ public static class PaScreen {
     }, IntPtr.Zero);
     if (list.Count > 0) list[0].front = true;
     return list;
+  }
+  public class WinTarget { public IntPtr h; public string title; public string app; public int pid; }
+  public static WinTarget TargetWindow(int exL, int exT, int exW, int exH, int excludePid) {
+    WinTarget found = null;
+    int exR = exL + exW, exB = exT + exH;
+    bool hasEx = exW > 0 && exH > 0;
+    EnumWindows((h, l) => {
+      if (found != null) return false;
+      if (!IsWindowVisible(h) || IsIconic(h)) return true;
+      int cloaked = 0;
+      try { if (DwmGetWindowAttribute(h, 14, out cloaked, 4) != 0) cloaked = 0; } catch { cloaked = 0; }
+      if (cloaked != 0) return true;
+      var sb = new StringBuilder(512);
+      GetWindowText(h, sb, sb.Capacity);
+      string title = sb.ToString().Trim();
+      if (title.Length == 0) return true;
+      var cb = new StringBuilder(256);
+      GetClassName(h, cb, cb.Capacity);
+      string cls = cb.ToString();
+      if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "IME" || cls == "MSCTFIME UI" || cls == "Xaml_WindowedPopupClass") return true;
+      RECT r;
+      if (!GetWindowRect(h, out r)) return true;
+      int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+      if (w < 160 || ht < 80) return true;
+      // Skip the Parachute popup itself (and any other window that matches the masked area).
+      if (hasEx && r.Left >= exL - 4 && r.Top >= exT - 4 && r.Right <= exR + 4 && r.Bottom <= exB + 4) return true;
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      // Never target Parachute's own popup, overlay or teach window.
+      if (excludePid > 0 && (int)pid == excludePid) return true;
+      string app = "";
+      try { app = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+      found = new WinTarget { h = h, title = title, app = app, pid = unchecked((int)pid) };
+      return false;
+    }, IntPtr.Zero);
+    return found;
   }
 }
 "@
@@ -237,10 +284,12 @@ try {
 # second time. The app compares both readings before it clicks or verifies text.
 function Verify-Region([int]$vx, [int]$vy, [int]$vw, [int]$vh, [int]$exL, [int]$exT, [int]$exW, [int]$exH) {
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $W = $bounds.Width; $H = $bounds.Height
+  # Screen bounds need their own names: $w and $h below are the crop size, and
+  # PowerShell variable names are case-insensitive.
+  $scrW = [int]$bounds.Width; $scrH = [int]$bounds.Height
   $padX = 10; $padY = 8
   $x0 = [Math]::Max(0, $vx - $padX); $y0 = [Math]::Max(0, $vy - $padY)
-  $x1 = [Math]::Min($W, $vx + $vw + $padX); $y1 = [Math]::Min($H, $vy + $vh + $padY)
+  $x1 = [Math]::Min($scrW, $vx + $vw + $padX); $y1 = [Math]::Min($scrH, $vy + $vh + $padY)
   if (($x1 - $x0) -lt 4 -or ($y1 - $y0) -lt 4) {
     return @{ ok = $false; error = 'The OCR check region is empty.' }
   }
@@ -267,7 +316,7 @@ function Verify-Region([int]$vx, [int]$vy, [int]$vw, [int]$vh, [int]$exL, [int]$
 
   if ($exW -gt 0 -and $exH -gt 0) {
     $mx = [Math]::Max(0, $exL); $my = [Math]::Max(0, $exT)
-    $mr = [Math]::Min($W, $exL + $exW); $mb = [Math]::Min($H, $exT + $exH)
+    $mr = [Math]::Min($scrW, $exL + $exW); $mb = [Math]::Min($scrH, $exT + $exH)
     $cutL = [Math]::Max(0, $mx - $x0); $cutT = [Math]::Max(0, $my - $y0)
     $cutR = [Math]::Min($w, $mr - $x0); $cutB = [Math]::Min($h, $mb - $y0)
     if ($cutR -gt $cutL -and $cutB -gt $cutT) {
@@ -298,10 +347,12 @@ function Verify-Region([int]$vx, [int]$vy, [int]$vw, [int]$vh, [int]$exL, [int]$
   $sign = if ($invert) { -1.0 } else { 1.0 }
   $offset = if ($invert) { 0.5 + 0.5 * $contrast } else { 0.5 - 0.5 * $contrast }
   $cm = New-Object System.Drawing.Imaging.ColorMatrix
+  # Flatten to real grayscale. GDI+ indexes the matrix as [input channel, output
+  # channel], so each output row gets the same 0.299 / 0.587 / 0.114 weights.
   $kr = 0.299 * $sign * $contrast; $kg = 0.587 * $sign * $contrast; $kb = 0.114 * $sign * $contrast
-  $cm.Matrix00 = $kr; $cm.Matrix01 = $kg; $cm.Matrix02 = $kb
-  $cm.Matrix10 = $kr; $cm.Matrix11 = $kg; $cm.Matrix12 = $kb
-  $cm.Matrix20 = $kr; $cm.Matrix21 = $kg; $cm.Matrix22 = $kb
+  $cm.Matrix00 = $kr; $cm.Matrix10 = $kg; $cm.Matrix20 = $kb
+  $cm.Matrix01 = $kr; $cm.Matrix11 = $kg; $cm.Matrix21 = $kb
+  $cm.Matrix02 = $kr; $cm.Matrix12 = $kg; $cm.Matrix22 = $kb
   $cm.Matrix40 = $offset; $cm.Matrix41 = $offset; $cm.Matrix42 = $offset
   $cm.Matrix33 = 1.0; $cm.Matrix44 = 1.0
   $ia = New-Object System.Drawing.Imaging.ImageAttributes
@@ -368,6 +419,133 @@ function Verify-Region([int]$vx, [int]$vy, [int]$vw, [int]$vh, [int]$exL, [int]$
   }
 }
 
+# Read accessible controls (buttons, links, tabs, fields) of the topmost other window.
+# OCR and this tree are combined by the app before clicking so duplicate or tiny labels
+# are matched to the right control.
+function Read-Uia([int]$exL, [int]$exT, [int]$exW, [int]$exH) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  if (-not $script:uiaAvailable) {
+    return @{ ok = $false; error = 'Windows UI Automation is not available.'; ms = [int]$sw.ElapsedMilliseconds }
+  }
+  $target = [PaScreen]::TargetWindow($exL, $exT, $exW, $exH, $script:ownPid)
+  if ($null -eq $target) {
+    return @{ ok = $true; elements = @(); window = $null; ms = [int]$sw.ElapsedMilliseconds }
+  }
+  try {
+    $el = [System.Windows.Automation.AutomationElement]::FromHandle($target.h)
+  } catch {
+    return @{ ok = $false; error = $_.Exception.Message; ms = [int]$sw.ElapsedMilliseconds }
+  }
+  if ($null -eq $el) {
+    return @{ ok = $false; error = 'Could not read accessibility controls.'; ms = [int]$sw.ElapsedMilliseconds }
+  }
+  $app = ([string]$target.app).ToLowerInvariant()
+  $isBrowser = $app -match '^(chrome|msedge|brave|opera|vivaldi)$'
+  $ct = [System.Windows.Automation.ControlType]
+  $doc = $null
+  $enabledNow = $false
+  $attempt = 0
+  # Chrome and Edge start with accessibility off and switch the web-content tree on
+  # after the first UI Automation query arrives. On that first read the document node
+  # can take a moment to appear, and it fills in shortly after. Wait for it, then give
+  # the tree a short moment to settle before collecting controls.
+  if ($isBrowser) {
+    $targetPid = [int]$target.pid
+    $warmed = $script:browserWarmedPids.ContainsKey($targetPid)
+    $browserDeadline = [DateTime]::UtcNow.AddMilliseconds(5000)
+    $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ct::Document)
+    while ($true) {
+      try { $doc = $el.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $docCond) } catch { $doc = $null }
+      if ($null -ne $doc) {
+        if ($attempt -gt 0) { $enabledNow = $true }
+        break
+      }
+      if ([DateTime]::UtcNow -ge $browserDeadline) { break }
+      $attempt++
+      Start-Sleep -Milliseconds 250
+    }
+    if ($enabledNow) { Start-Sleep -Milliseconds 450 }
+    # The document node can appear before Chrome has filled the web-content tree.
+    # On a cold browser (per browser process), wait for the first usable hyperlink,
+    # then let the rest fill in. Without this, a click can miss the real link and
+    # fall back to an OCR word from page text (for example a commit message that
+    # also says "wiki").
+    $linkCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $ct::Hyperlink)
+    $remainingMs = if ($warmed) { 600 } else { [Math]::Max(0, ($browserDeadline - [DateTime]::UtcNow).TotalMilliseconds) }
+    $linkDeadline = [DateTime]::UtcNow.AddMilliseconds($remainingMs)
+    $linksSeen = $false
+    while ($true) {
+      $links = $null
+      try { $links = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $linkCond) } catch { $links = $null }
+      if ($null -ne $links) {
+        foreach ($ln in $links) {
+          try {
+            $curLn = $ln.Current
+            if ($curLn.IsOffscreen) { continue }
+            if (([string]$curLn.Name).Trim().Length -lt 1) { continue }
+            $rr = $curLn.BoundingRectangle
+            if (-not $rr.IsEmpty -and $rr.Width -ge 4 -and $rr.Height -ge 4) { $linksSeen = $true; break }
+          } catch { }
+        }
+      }
+      if ($linksSeen) { break }
+      if ([DateTime]::UtcNow -ge $linkDeadline) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    if ($linksSeen -and -not $warmed) { Start-Sleep -Milliseconds 350 }
+    # Mark this browser process warmed even when no link appeared, so a page with
+    # no links (blank tab, settings) does not pay the full cold wait on every call.
+    $script:browserWarmedPids[$targetPid] = $true
+  }
+  $typeList = @($ct::Button, $ct::Hyperlink, $ct::TabItem, $ct::MenuItem, $ct::TreeItem, $ct::CheckBox, $ct::RadioButton, $ct::ComboBox, $ct::Edit, $ct::SplitButton)
+  $conds = New-Object System.Collections.ArrayList
+  foreach ($t in $typeList) {
+    [void]$conds.Add((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $t)))
+  }
+  $or = New-Object System.Windows.Automation.OrCondition(($conds.ToArray()))
+  $found = $null
+  try { $found = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $or) } catch { $found = $null }
+  $elements = New-Object System.Collections.ArrayList
+  $seen = @{}
+  # Do not use $w or $h for screen size here: PowerShell names are case-insensitive,
+  # and the control rect loop below assigns $w and $h for each element.
+  $scrW = [int]$bounds.Width; $scrH = [int]$bounds.Height
+  if ($null -ne $found) {
+    foreach ($node in $found) {
+      if ($elements.Count -ge 260) { break }
+      try {
+        $cur = $node.Current
+        $name = ([string]$cur.Name).Trim()
+        if ($name.Length -lt 1 -or $name.Length -gt 180) { continue }
+        if ($cur.IsOffscreen) { continue }
+        $r = $cur.BoundingRectangle
+        if ($r.IsEmpty) { continue }
+        $x = [int][Math]::Round($r.X); $y = [int][Math]::Round($r.Y)
+        $w = [int][Math]::Round($r.Width); $h = [int][Math]::Round($r.Height)
+        if ($w -lt 4 -or $h -lt 4) { continue }
+        if (($x + $w) -le 0 -or ($y + $h) -le 0 -or $x -ge $scrW -or $y -ge $scrH) { continue }
+        $cx = $x + $w / 2; $cy = $y + $h / 2
+        if ($exW -gt 0 -and $exH -gt 0 -and $cx -ge $exL -and $cx -le ($exL + $exW) -and $cy -ge $exT -and $cy -le ($exT + $exH)) { continue }
+        $role = ($cur.ControlType.ProgrammaticName -replace '^ControlType\.', '').ToLowerInvariant()
+        if ($role -eq 'hyperlink') { $role = 'link' }
+        elseif ($role -eq 'tabitem') { $role = 'tab' }
+        elseif ($role -eq 'menuitem') { $role = 'menu' }
+        elseif ($role -eq 'treeitem') { $role = 'tree' }
+        elseif ($role -eq 'radiobutton') { $role = 'radio' }
+        elseif ($role -eq 'combobox') { $role = 'combo' }
+        $key = "$role|$name|$x|$y|$w|$h"
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $entry = @{ name = $name; role = $role; x = $x; y = $y; w = $w; h = $h; enabled = [bool]$cur.IsEnabled; offscreen = [bool]$cur.IsOffscreen }
+        $aid = ([string]$cur.AutomationId).Trim()
+        if ($aid.Length -gt 0 -and $aid.Length -le 80) { $entry.automationId = $aid }
+        [void]$elements.Add($entry)
+      } catch { }
+    }
+  }
+  return @{ ok = $true; elements = $elements; window = @{ title = $target.title; app = $target.app }; ms = [int]$sw.ElapsedMilliseconds }
+}
+
 # Warm up once so the first real request is fast.
 $warm = [System.Diagnostics.Stopwatch]::StartNew()
 try { $null = Read-Screen 0 0 0 0 $false } catch { }
@@ -401,6 +579,15 @@ while ($true) {
         $exW = [int]$cmd.exclude.w; $exH = [int]$cmd.exclude.h
       }
       $r = Verify-Region ([int]$cmd.rect.x) ([int]$cmd.rect.y) ([int]$cmd.rect.w) ([int]$cmd.rect.h) $exL $exT $exW $exH
+      $r.id = $id
+      Emit $r
+    } elseif ($op -eq 'uia') {
+      $exL = 0; $exT = 0; $exW = 0; $exH = 0
+      if ($null -ne $cmd.exclude) {
+        $exL = [int]$cmd.exclude.x; $exT = [int]$cmd.exclude.y
+        $exW = [int]$cmd.exclude.w; $exH = [int]$cmd.exclude.h
+      }
+      $r = Read-Uia $exL $exT $exW $exH
       $r.id = $id
       Emit $r
     } elseif ($op -eq 'ping') {

@@ -6,14 +6,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WHISPER_DIR = path.join(ROOT, 'whisper');
-const SERVER = path.join(WHISPER_DIR, 'whisper-server.exe');
-const MODEL = path.join(WHISPER_DIR, 'ggml-tiny.en-q5_1.bin');
+const PARAKEET_DIR = path.join(ROOT, 'parakeet');
+const SERVER = path.join(PARAKEET_DIR, 'parakeet-server.exe');
+const MODEL = path.join(PARAKEET_DIR, 'tdt-0.6b-v3-q8_0.gguf');
 const FIXTURE = path.join(ROOT, 'tests', 'fixtures', 'click-save.wav');
 
 function fail(message) {
-  console.error(`[whisper-e2e] FAIL ${message}`);
-  console.error('[whisper-e2e] WHISPER_E2E_FAIL');
+  console.error(`[parakeet-e2e] FAIL ${message}`);
+  console.error('[parakeet-e2e] PARAKEET_E2E_FAIL');
   process.exit(1);
 }
 
@@ -69,8 +69,8 @@ if (!port) fail('could not open a local port');
 const threads = Math.max(2, Math.min(4, os.cpus().length || 2));
 const child = spawn(
   SERVER,
-  ['-m', MODEL, '--host', '127.0.0.1', '--port', String(port), '-t', String(threads), '-l', 'en', '-nt', '-bs', '1', '-bo', '1', '-sns'],
-  { cwd: WHISPER_DIR, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+  ['--model', MODEL, '--host', '127.0.0.1', '--port', String(port), '--threads', String(threads)],
+  { cwd: PARAKEET_DIR, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
 );
 let serverLog = '';
 child.stdout.on('data', (chunk) => {
@@ -102,19 +102,18 @@ const killChild = () => {
 try {
   const ready = await waitForServer(port, child, 25000);
   if (!ready) {
-    throw new Error(`Whisper server did not become ready. ${serverLog.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')}`);
+    throw new Error(`Parakeet server did not become ready. ${serverLog.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')}`);
   }
   const wav = fs.readFileSync(FIXTURE);
   const form = new FormData();
   form.append('file', new Blob([wav], { type: 'audio/wav' }), 'click-save.wav');
   form.append('response_format', 'json');
-  form.append('temperature', '0');
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45000);
   let response;
   try {
-    response = await fetch(`http://127.0.0.1:${port}/inference`, { method: 'POST', body: form, signal: controller.signal });
+    response = await fetch(`http://127.0.0.1:${port}/v1/audio/transcriptions`, { method: 'POST', body: form, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -123,8 +122,8 @@ try {
   const text = String((data && data.text) || '').replace(/\s+/g, ' ').trim();
   const norm = text.toLowerCase().replace(/[^a-z ]+/g, '').replace(/\s+/g, ' ').trim();
   if (!norm.includes('click save')) throw new Error(`unexpected transcript: ${JSON.stringify(text)}`);
-  console.log(`[whisper-e2e] PASS local Whisper transcript: "${text}" (${Date.now() - started} ms)`);
-  console.log('[whisper-e2e] WHISPER_E2E_PASS');
+  console.log(`[parakeet-e2e] PASS local Parakeet transcript: "${text}" (${Date.now() - started} ms)`);
+  console.log('[parakeet-e2e] PARAKEET_E2E_PASS');
 } catch (err) {
   killChild();
   fail(err && err.message ? err.message : String(err));

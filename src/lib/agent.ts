@@ -1,12 +1,15 @@
 /* Parachute command planner: turns a spoken or heard phrase into a list of steps. */
 
-import { matchSkill, skillToSteps, SKILL_CONFIDENCE, type Skill } from './skills';
+import { normText, tokenConfidence } from './reader';
+import { findSite, siteSearchUrl, type SiteSpec } from './sites';
+import { isSafeLaunchTarget, matchSkill, skillToSteps, SKILL_CONFIDENCE, type Skill } from './skills';
 
-export type ScreenAction = 'describe' | 'text' | 'mark' | 'locate' | 'click' | 'doubleclick' | 'rightclick' | 'windows' | 'verify';
+export type ScreenAction = 'describe' | 'text' | 'mark' | 'locate' | 'click' | 'doubleclick' | 'rightclick' | 'windows' | 'verify' | 'circle';
 
 export type Step =
   | { kind: 'say'; text: string }
-  | { kind: 'screen'; action: ScreenAction; query?: string; note?: string; quick?: boolean }
+  | { kind: 'screen'; action: ScreenAction; query?: string; note?: string; quick?: boolean; timeoutMs?: number; holdMs?: number }
+  | { kind: 'smartClick'; query: string; button?: 'left' | 'right'; double?: boolean; fallbackLaunch?: string; fallbackLabel?: string }
   | { kind: 'native'; cmd: Record<string, unknown>; note?: string; done?: string }
   | { kind: 'pick' }
   | { kind: 'clickLast'; button: 'left' | 'right'; double: boolean }
@@ -32,13 +35,15 @@ export const HELP_TEXT = [
   'Try saying:',
   '• "what\'s on my screen" or "read the text on my screen"',
   '• "show what you see" or "what windows are open"',
-  '• "click Save", "double click Save", "right click Save"',
+  '• "click Save", "click on Wiki", "double click Save", "right click Save"',
+  '• say a label on screen, such as "projects", to click it',
   '• "find Save", then "click it" or "click there"',
   '• "verify text Saved" checks that text is on screen',
   '• "type Hello" or "press ctrl s"',
   '• "scroll down 3", "click at 600 400", "pick a point"',
-  '• "open notepad", "open downloads", "open youtube"',
+  '• "open notepad", "go to github", "go to wiki", "open downloads"',
   '• "search for weather", "play jazz on youtube"',
+  '• "go to youtube and search for zebras" searches and circles a result',
   '• "switch to Chrome", "close this window", "snap left"',
   '• "volume up", "mute", "next track", "lock the computer"',
   '• "screenshot", "copy", "paste", "show the desktop"',
@@ -80,10 +85,31 @@ function cmdText(pre: string): string {
   return pre
     .toLowerCase()
     .replace(/'/g, '')
+    // A spoken pause comma ("click, projects") must not stop command matching.
+    // Commands that keep payload text (type, search) read the original phrase instead.
+    .replace(/,/g, ' ')
     .replace(/[,.!?;:]+\s*$/g, '')
     .replace(/\s+please$/i, '')
     .replace(/[,.!?;:]+\s*$/g, '')
+    .replace(/\s+/g, ' ')
     .trim();
+}
+
+// Short filler words and acknowledgements are conversation, not screen labels.
+const CHATTER_WORDS = new Set([
+  'alright', 'alrighty', 'all', 'right', 'righty', 'thats', 'ok', 'okay', 'okey', 'yes', 'yeah', 'yea', 'yep', 'yup', 'ya',
+  'sure', 'fine', 'good', 'great', 'nice', 'cool', 'mhm', 'mmhmm', 'mhmm', 'mmhm', 'uhhuh', 'uhhu', 'mm', 'hmm', 'hm', 'uh', 'um', 'erm', 'er', 'ah',
+  'oh', 'huh', 'wow', 'no', 'nope', 'nah', 'thanks', 'thank', 'you', 'now', 'then', 'well', 'so', 'please', 'just',
+  'thing', 'course', 'of', 'absolutely', 'definitely', 'indeed', 'correct', 'affirmative', 'totally', 'sounds',
+  'idea', 'go', 'ahead', 'do', 'it', 'why', 'and', 'i', 'guess', 'suppose', 'lets', 'let', 'us',
+]);
+
+export function isChatterPhrase(raw: string): boolean {
+  const words = cmdText(stripLead(raw))
+    .replace(/-/g, ' ')
+    .split(' ')
+    .filter(Boolean);
+  return words.length > 0 && words.length <= 5 && words.every((w) => CHATTER_WORDS.has(w));
 }
 
 function flatOf(raw: string): string {
@@ -352,23 +378,62 @@ function planSingle(input: string): Plan | null {
     }
   }
 
-  // YouTube search or play
+  // Site searches: "go to youtube and search for zebras", "search for cats on reddit", etc.
   {
-    const m =
-      pre.match(/^(?:play|find|search(?:\s+for)?)\s+(.+?)\s+(?:on|in)\s+youtube$/i) ||
-      pre.match(/^(?:search\s+youtube\s+for|youtube\s+search(?:\s+for)?)\s+(.+)$/i) ||
-      pre.match(/^(?:go\s+to|open)\s+youtube\s+and\s+(?:search(?:\s+for)?|play)\s+(.+)$/i);
+    const siteSearchPlan = (site: SiteSpec, queryRaw: string): Plan | null => {
+      const q = cleanPhrase(queryRaw);
+      const url = q ? siteSearchUrl(site, q) : null;
+      if (!q || !url) return null;
+      const steps: Step[] = [
+        {
+          kind: 'native',
+          cmd: { op: 'launch', target: url },
+          note: `Searching ${site.name}`,
+          done: `Searching ${site.name} for "${q}".`,
+        },
+      ];
+      if (site.circleResults) {
+        steps.push({ kind: 'screen', action: 'circle', query: q, timeoutMs: 9000, holdMs: 5000 });
+      }
+      return { title: steps[0].kind, steps, confidence: 1 };
+    };
+
+    // "go to youtube and search for zebras", "open github and search for react"
+    let m = pre.match(
+      /^(?:go\s+to|open|launch)\s+(.+?)\s+and\s+(?:search(?:\s+for)?|look\s+(?:up|for)|find|play)\s+(.+)$/i,
+    );
     if (m) {
-      const q = cleanPhrase(m[1]);
-      if (q) {
-        return make([
-          {
-            kind: 'native',
-            cmd: { op: 'launch', target: 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q) },
-            note: 'Searching YouTube',
-            done: `Searching YouTube for "${q}".`,
-          },
-        ]);
+      const site = findSite(m[1]);
+      if (site) {
+        const p = siteSearchPlan(site, m[2]);
+        if (p) return p;
+      }
+    }
+    // "search youtube for zebras", "look up cats for reddit" (only when the target is a known site)
+    m = pre.match(/^(?:search|look\s+(?:up|for)|find)\s+(.+?)\s+for\s+(.+)$/i);
+    if (m) {
+      const site = findSite(m[1]);
+      if (site) {
+        const p = siteSearchPlan(site, m[2]);
+        if (p) return p;
+      }
+    }
+    // "youtube search for zebras", "github search react"
+    m = pre.match(/^(.+?)\s+search(?:\s+for)?\s+(.+)$/i);
+    if (m) {
+      const site = findSite(m[1]);
+      if (site) {
+        const p = siteSearchPlan(site, m[2]);
+        if (p) return p;
+      }
+    }
+    // "play jazz on youtube", "search for zebras on youtube", "find cats in reddit"
+    m = pre.match(/^(?:search(?:\s+for)?|look\s+(?:up|for)|find|play)\s+(.+?)\s+(?:on|in)\s+(.+)$/i);
+    if (m) {
+      const site = findSite(m[2]);
+      if (site) {
+        const p = siteSearchPlan(site, m[1]);
+        if (p) return p;
       }
     }
   }
@@ -569,6 +634,10 @@ function planSingle(input: string): Plan | null {
   /* ---------- Open apps, folders, sites ---------- */
 
   {
+    const launchPlan = (target: string, label: string): Plan =>
+      make([{ kind: 'native', cmd: { op: 'launch', target }, note: `Opening ${label}`, done: `Opening ${label}.` }]);
+    const sitePlan = (site: SiteSpec): Plan => launchPlan(site.id, site.name);
+
     const m = c.match(/^(?:open|launch|start|run)\s+(?:up\s+)?(.+)$/);
     if (m) {
       let t = m[1].trim();
@@ -576,19 +645,49 @@ function planSingle(input: string): Plan | null {
       t = t.replace(/^(?:website|site|page|url)\s+/i, '');
       t = t.replace(/\s+(?:app|application|program|window|folder)$/i, '');
       if (!t || /^(?:it|that|this|them)$/.test(t)) return null;
-      if (!/^https?:\/\//.test(t) && (/^[a-z0-9-]+(\.[a-z0-9-]+)+(?:\/\S*)?$/.test(t) || /^www\./.test(t))) {
-        t = 'https://' + t;
+      const site = findSite(t);
+      if (site) return sitePlan(site);
+      if (/^https?:\/\//.test(t) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(?:\/\S*)?$/.test(t) || /^www\./.test(t)) {
+        if (!/^https?:\/\//.test(t)) t = 'https://' + t;
+        const label = t.replace(/^https?:\/\//, '');
+        return launchPlan(t, label);
       }
-      const label = t.replace(/^https?:\/\//, '');
-      return make([
-        { kind: 'native', cmd: { op: 'launch', target: t }, note: `Opening ${label}`, done: `Opening ${label}.` },
-      ]);
+      if (isSafeLaunchTarget(t)) return launchPlan(t, t);
+      // Never turn a local path, executable, or shell command into a screen/launch fallback.
+      if (isPathLikeTarget(t)) return null;
+      // A name that is not a built-in app or site may be a label on the current page,
+      // for example "open projects" on GitHub. Try the screen first, then launch.
+      return make([{ kind: 'smartClick', query: t, fallbackLaunch: t, fallbackLabel: t }]);
+    }
+
+    // Go to a website, on-screen label, or open app.
+    const go = c.match(/^go\s+to\s+(.+)$/);
+    if (go) {
+      if (/^(?:the\s+)?next\s+window$/.test(go[1])) return key('%{TAB}', 'Switched windows.');
+      const t = go[1]
+        .trim()
+        .replace(/^(?:the|a|an|my)\s+/i, '')
+        .replace(/\s+(?:app|application|program|window|page|link|tab|button)$/i, '')
+        .trim();
+      if (!t || /^(?:it|that|this|there)$/.test(t)) return null;
+      const site = findSite(t);
+      if (site) return sitePlan(site);
+      if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(?:\/\S*)?$/.test(t)) return launchPlan('https://' + t, t);
+      if (t === 'file explorer' || t === 'files') {
+        return make([{ kind: 'native', cmd: { op: 'focus', target: 'explorer' }, note: 'Switching to explorer', done: 'Switched to explorer.' }]);
+      }
+      if (isSafeLaunchTarget(t)) {
+        return make([{ kind: 'native', cmd: { op: 'focus', target: t }, note: `Switching to ${t}`, done: `Switched to ${t}.` }]);
+      }
+      if (isPathLikeTarget(t)) return null;
+      // On-screen labels such as "go to Projects" on GitHub.
+      return make([{ kind: 'smartClick', query: t }]);
     }
   }
 
   // Switch to / focus an open window (or visit a website)
   {
-    const m = c.match(/^(?:switch(?:\s+over)?\s+to|focus(?:\s+on)?|bring\s+up|activate|jump\s+to|go\s+to)\s+(.+)$/);
+    const m = c.match(/^(?:switch(?:\s+over)?\s+to|focus(?:\s+on)?|bring\s+up|activate|jump\s+to)\s+(.+)$/);
     if (m) {
       if (/^(?:the\s+)?next\s+window$/.test(m[1])) return key('%{TAB}', 'Switched windows.');
       let t = m[1]
@@ -735,6 +834,11 @@ function planSingle(input: string): Plan | null {
     if (PRONOUN_TARGETS.test(tRaw)) return clickLast(button, double);
     const t = targetFrom(tRaw);
     if (!t) return null;
+    const site = findSite(t);
+    if (site) {
+      // "click on wiki" clicks a Wiki link on screen; if none is visible, it opens Wikipedia.
+      return make([{ kind: 'smartClick', query: t, button, double, fallbackLaunch: site.id, fallbackLabel: site.name }]);
+    }
     return screen(double ? 'doubleclick' : button === 'right' ? 'rightclick' : 'click', t);
   };
 
@@ -788,7 +892,7 @@ function planSingle(input: string): Plan | null {
         ]);
       }
       const q = targetFrom(target);
-      return q ? screen('click', q) : null;
+      return q ? resolveClick(q, 'left', false) : null;
     }
   }
 
@@ -808,6 +912,54 @@ export interface PlanResult {
   plan: Plan | null;
   confidence: number;
   reason: string;
+}
+
+const BARE_LABEL_STOP = new Set([
+  'a', 'an', 'the', 'me', 'my', 'your', 'i', 'you', 'we', 'they', 'he', 'she', 'it', 'this',
+  'that', 'these', 'those', 'is', 'are', 'was', 'were', 'be', 'am', 'can', 'could', 'should',
+  'would', 'will', 'do', 'does', 'did', 'please', 'thanks', 'thank', 'make', 'give', 'tell',
+  'let', 'what', 'how', 'why', 'when', 'where', 'who', 'which', 'to', 'for', 'on', 'in', 'of',
+  'at', 'from', 'with', 'and', 'or', 'but', 'not', 'yes', 'no', 'ok', 'okay', 'search', 'click',
+  'open', 'go', 'type', 'write', 'press', 'play', 'scroll', 'find', 'close', 'show', 'read',
+  'pause', 'resume', 'quit', 'stop', 'teach', 'help', 'wait', 'take', 'turn', 'switch', 'start',
+]);
+
+const ALLOWED_BARE_LABELS = new Set(['sign in', 'log in', 'sign up', 'log out', 'sign out', 'my account']);
+
+// A short spoken label such as "projects" or "pull requests" can name a control on the current page.
+function bareScreenLabel(raw: string): string | null {
+  const original = tidy(raw);
+  if (!original || /\?$/.test(original)) return null;
+  if (isChatterPhrase(original)) return null;
+  const c = cmdText(original);
+  if (!c) return null;
+  const words = c.split(' ').filter(Boolean);
+  if (!words.length || words.length > 4) return null;
+  if (ALLOWED_BARE_LABELS.has(c)) return targetFrom(original);
+  if (words.some((w) => BARE_LABEL_STOP.has(w))) return null;
+  if (words.some((w) => w.length < 2)) return null;
+  return targetFrom(original);
+}
+
+function sharesSkillWords(raw: string, phrase: string): boolean {
+  const a = normCmdWords(raw);
+  const b = normCmdWords(phrase);
+  for (const t of a) {
+    if (t.length < 3) continue;
+    if (b.some((u) => u === t || tokenWordsSimilar(t, u) >= 0.85)) return true;
+  }
+  return false;
+}
+
+function normCmdWords(s: string): string[] {
+  return cmdText(s)
+    .split(' ')
+    .map((w) => w.trim())
+    .filter((w) => w && !BARE_LABEL_STOP.has(w));
+}
+
+function tokenWordsSimilar(a: string, b: string): number {
+  return tokenConfidence(normText(a), normText(b));
 }
 
 /* Planner entry point with an internal confidence score used before a task starts. */
@@ -875,6 +1027,21 @@ export function planCommand(raw: string, ctx?: PlanContext): PlanResult {
 
   if (sm && sm.confidence >= SKILL_CONFIDENCE) return fromSkill(sm);
 
+  // If this is clearly an attempt at an existing skill phrase (for example "report"
+  // for "print weekly report"), keep the skill confidence failure so teach mode can help.
+  const skillLike = !!sm && sharesSkillWords(pre, sm.phrase);
+  if (!skillLike) {
+    const label = bareScreenLabel(pre);
+    if (label) {
+      const plan: Plan = {
+        title: 'smartClick',
+        steps: [{ kind: 'smartClick', query: label }],
+        confidence: 0.8,
+      };
+      return { plan, confidence: 0.8, reason: `screen label "${label}"` };
+    }
+  }
+
   const nearest = sm ? Math.min(sm.confidence, SKILL_CONFIDENCE - 0.01) : 0;
   return {
     plan: null,
@@ -889,6 +1056,10 @@ export function buildPlan(raw: string, ctx?: PlanContext): Plan | null {
 
 /* ---------------- Step labels for the popup ---------------- */
 
+function isPathLikeTarget(t: string): boolean {
+  return /[\\/%]/.test(t) || /^[a-z]:/i.test(t) || /\.(?:exe|bat|cmd|com|ps1|msi|scr|vbs|js|jar|lnk)$/i.test(t);
+}
+
 export function stepLabel(step: Step): string {
   switch (step.kind) {
     case 'say':
@@ -897,6 +1068,12 @@ export function stepLabel(step: Step): string {
       return 'Waiting';
     case 'pick':
       return 'Pick a point on your screen';
+    case 'smartClick':
+      return step.double
+        ? `Double-clicking "${step.query}"`
+        : step.button === 'right'
+          ? `Right-clicking "${step.query}"`
+          : `Clicking "${step.query}"`;
     case 'clickLast':
       return step.double
         ? 'Double-clicking the last target'
@@ -926,6 +1103,8 @@ export function stepLabel(step: Step): string {
           return `Double-clicking ${q}`;
         case 'rightclick':
           return `Right-clicking ${q}`;
+        case 'circle':
+          return `Looking for ${q} in the results`;
         default:
           return 'Reading your screen';
       }

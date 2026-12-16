@@ -33,7 +33,7 @@ contextBridge.exposeInMainWorld('parachute', {
   onPickMode: (cb) => subscribe('overlay:pickmode', cb),
   sendPicked: (payload) => ipcRenderer.send('overlay:picked', payload),
 
-  // Voice (local Whisper, always listening)
+  // Voice (local Parakeet, always listening)
   speechStart: () => ipcRenderer.invoke('speech:start'),
   speechStop: () => ipcRenderer.invoke('speech:stop'),
   speechStatus: () => ipcRenderer.invoke('speech:status'),
@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('parachute', {
   readerLoad: () => ipcRenderer.invoke('reader:load'),
   readerRead: (options) => ipcRenderer.invoke('reader:read', options),
   readerVerify: (rect) => ipcRenderer.invoke('reader:verify', rect),
+  readerUia: () => ipcRenderer.invoke('reader:uia'),
   onReader: (cb) => subscribe('reader:event', cb),
 
   // Teach Parachute new tasks with Freebuff

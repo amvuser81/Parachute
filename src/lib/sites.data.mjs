@@ -1,0 +1,107 @@
+/* Shared site table. Plain JavaScript so both the TypeScript app (src/lib/sites.ts)
+   and the Node live-site launcher (tests/real-sites-e2e.mjs) read one source. */
+
+export const SITE_SPECS = [
+  {
+    id: 'youtube',
+    name: 'YouTube',
+    aliases: ['youtube', 'you tube', 'yt'],
+    url: 'https://www.youtube.com',
+    searchUrl: (q) => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q),
+    circleResults: true,
+  },
+  {
+    id: 'google',
+    name: 'Google',
+    aliases: ['google'],
+    url: 'https://www.google.com',
+    searchUrl: (q) => 'https://www.google.com/search?q=' + encodeURIComponent(q),
+  },
+  {
+    id: 'github',
+    name: 'GitHub',
+    aliases: ['github', 'git hub'],
+    url: 'https://github.com',
+    searchUrl: (q) => 'https://github.com/search?q=' + encodeURIComponent(q),
+  },
+  {
+    id: 'wikipedia',
+    name: 'Wikipedia',
+    aliases: ['wikipedia', 'wiki', 'wiki pedia'],
+    url: 'https://www.wikipedia.org',
+    searchUrl: (q) => 'https://en.wikipedia.org/w/index.php?search=' + encodeURIComponent(q),
+  },
+  {
+    id: 'gmail',
+    name: 'Gmail',
+    aliases: ['gmail', 'g mail'],
+    url: 'https://mail.google.com',
+  },
+  {
+    id: 'reddit',
+    name: 'Reddit',
+    aliases: ['reddit'],
+    url: 'https://www.reddit.com',
+    searchUrl: (q) => 'https://www.reddit.com/search/?q=' + encodeURIComponent(q),
+  },
+  {
+    id: 'amazon',
+    name: 'Amazon',
+    aliases: ['amazon'],
+    url: 'https://www.amazon.com',
+    searchUrl: (q) => 'https://www.amazon.com/s?k=' + encodeURIComponent(q),
+  },
+  {
+    id: 'netflix',
+    name: 'Netflix',
+    aliases: ['netflix'],
+    url: 'https://www.netflix.com',
+    searchUrl: (q) => 'https://www.netflix.com/search?q=' + encodeURIComponent(q),
+  },
+  {
+    id: 'twitch',
+    name: 'Twitch',
+    aliases: ['twitch'],
+    url: 'https://www.twitch.tv',
+    searchUrl: (q) => 'https://www.twitch.tv/search?term=' + encodeURIComponent(q),
+  },
+  {
+    id: 'maps',
+    name: 'Google Maps',
+    aliases: ['maps', 'google maps', 'google map'],
+    url: 'https://www.google.com/maps',
+    searchUrl: (q) => 'https://www.google.com/maps/search/' + encodeURIComponent(q),
+  },
+  {
+    id: 'twitter',
+    name: 'X',
+    aliases: ['twitter', 'x'],
+    url: 'https://x.com',
+    searchUrl: (q) => 'https://x.com/search?q=' + encodeURIComponent(q),
+  },
+  {
+    id: 'facebook',
+    name: 'Facebook',
+    aliases: ['facebook'],
+    url: 'https://www.facebook.com',
+  },
+  {
+    id: 'instagram',
+    name: 'Instagram',
+    aliases: ['instagram'],
+    url: 'https://www.instagram.com',
+  },
+  {
+    id: 'linkedin',
+    name: 'LinkedIn',
+    aliases: ['linkedin'],
+    url: 'https://www.linkedin.com',
+    searchUrl: (q) => 'https://www.linkedin.com/search/results/all/?keywords=' + encodeURIComponent(q),
+  },
+  {
+    id: 'weather',
+    name: 'Weather',
+    aliases: ['weather'],
+    url: 'https://www.google.com/search?q=weather',
+  },
+];

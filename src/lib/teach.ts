@@ -261,14 +261,27 @@ const AGREEMENT_SET = new Set([
   'sure please',
 ]);
 
-const AGREEMENT_START =
-  /^(?:yes|yeah|yep|yup|sure|ok|okay|okey|alright|all right|i guess|i suppose|go ahead|of course|absolutely|definitely|correct|affirmative)\b/;
+const AGREEMENT_WORDS = new Set<string>([
+  ...Array.from(AGREEMENT_SET).flatMap((p) => p.split(' ')),
+  'yes', 'yeah', 'yea', 'yep', 'yup', 'ya', 'sure', 'ok', 'okay', 'okey', 'k', 'alright', 'fine',
+  'please', 'thanks', 'thank', 'you', 'then', 'and', 'for', 'go', 'ahead', 'do', 'it', 'teach', 'me', 'this', 'task',
+  'how', 'lets', 'let', 'us', 's', 'so', 'i', 'guess', 'suppose', 'that', 'thats', 'is', 'why', 'if',
+  'want', 'of', 'course', 'sounds', 'good', 'idea', 'all', 'right', 'absolutely', 'definitely', 'correct',
+  'affirmative', 'indeed', 'totally',
+]);
+const AGREEMENT_ROOTS = new Set([
+  'yes', 'yeah', 'yea', 'yep', 'yup', 'ya', 'sure', 'ok', 'okay', 'okey', 'k', 'alright', 'fine',
+  'please', 'all', 'go', 'do', 'i', 'why', 'of', 'teach', 'sounds', 'if', 'thats', 'let', 'lets',
+  'absolutely', 'definitely', 'correct', 'affirmative', 'indeed', 'totally',
+]);
 
 export function isAgreementPhrase(raw: string): boolean {
   const t = normText(raw);
   if (!t) return false;
   if (AGREEMENT_SET.has(t)) return true;
-  return AGREEMENT_START.test(t) && t.split(' ').length <= 8;
+  const words = t.split(' ');
+  if (words.length > 8 || words.includes('not')) return false;
+  return AGREEMENT_ROOTS.has(words[0]) && words.every((w) => AGREEMENT_WORDS.has(w));
 }
 
 const WAIT_CONTINUE_SET = new Set([
@@ -462,6 +475,12 @@ export function planToSkillSteps(raw: string): RecordedPlan {
 
 function stepToSkill(st: Step, isOpenCommand: boolean): SkillStep | null {
   if (st.kind === 'wait') return { op: 'wait', ms: st.ms };
+  if (st.kind === 'smartClick') {
+    const step: SkillStep = { op: 'clickText', text: st.query };
+    if (st.double === true) step.double = true;
+    if (st.button === 'right') step.button = 'right';
+    return step;
+  }
   if (st.kind === 'screen') {
     const q = (st.query || '').trim();
     if (!q) return null;
